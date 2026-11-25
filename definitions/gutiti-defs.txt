@@ -1,0 +1,254 @@
+# ════════════════════════════════════════════════════════════════════
+#  ANTIVIRUS GUTITI · Definiciones del Hunter Engine
+#  Indicadores de comportamiento usados por el motor. Se pueden ampliar
+#  sin recompilar. Las entradas entre comillas conservan sus espacios.
+# ════════════════════════════════════════════════════════════════════
+[meta]
+version=2026.11.25
+
+# Indicadores FUERTES en líneas de comandos / scripts (ofuscación, descarga, ejecución en memoria)
+[cmd.strong]
+" -enc "
+" -encodedcommand"
+" -ec "
+" -e jab"
+" -e sqb"
+frombase64string
+downloadstring
+downloadfile
+downloaddata
+invoke-webrequest
+"iwr "
+"irm "
+invoke-restmethod
+"iex "
+iex(
+|iex
+"| iex"
+invoke-expression
+net.webclient
+start-bitstransfer
+"bitsadmin /transfer"
+-urlcache
+"mshta http"
+"mshta.exe http"
+javascript:
+vbscript:
+/i:http
+scrobj.dll
+stratum+tcp
+stratum+ssl
+--donate-level
+add-mppreference
+"set-mppreference -disable"
+reflection.assembly
+virtualalloc
+"-nop -w hidden"
+gzipstream
+"[char[]]"
+-join[char]
+"bypass -file http"
+
+# Indicadores MEDIOS (se cuentan; dos o más elevan el riesgo)
+[cmd.medium]
+"-w hidden"
+"-windowstyle hidden"
+"-win hidden"
+"-window hidden"
+-noni
+"-nop "
+bypass
+hidden
+http://
+https://
+\appdata\
+\temp\
+\users\public\
+start-process
+-command
+"/c start"
+"vssadmin delete"
+"wbadmin delete"
+"bcdedit /set"
+"schtasks /create"
+"reg add"
+"attrib +h"
+"netsh advfirewall"
+
+# Software no deseado / adware / mineros (coincidencia por nombre)
+[pup]
+wave browser
+wavebrowser
+wavesor
+swupdater
+onelaunch
+shift browser
+shiftbrowser
+web companion
+webcompanion
+lavasoft
+adaware web
+segurazo
+santivirus
+bytefence
+reimage
+restoro
+pc app store
+pcappstore
+mypc backup
+search protect
+conduit
+mindspark
+wajam
+opencandy
+youndoo
+mystartsearch
+hohosearch
+pc speed up
+pcspeedup
+pc accelerate
+pcaccelerate
+smart pc fixer
+installcore
+browsersafeguard
+safe finder
+safefinder
+searchencrypt
+search encrypt
+sweetlabs
+app explorer
+pdf power
+pdfpower
+easy pdf combine
+convertersearch
+mediaplayer10
+clara browser
+driver support
+driversupport
+total system care
+advanced pc cleaner
+systweak
+pc cleaner pro
+outbyte
+chromium updater
+palmengine
+pdfast
+pdf hub
+manualsonline
+searchmanager
+ask toolbar
+babylon
+delta toolbar
+sweet-page
+istartsurf
+snap.do
+trovi
+vosteran
+yessearches
+crossrider
+bundlore
+dealply
+superfish
+msupdate24
+xmrig
+nicehash
+minergate
+cudominer
+phoenixminer
+
+# Valores de política que debilitan Defender (HKLM\SOFTWARE\Policies\Microsoft\Windows Defender)
+[defender.policy]
+DisableAntiSpyware
+DisableAntiVirus
+DisableRoutinelyTakingAction
+
+[defender.rtp]
+DisableRealtimeMonitoring
+DisableBehaviorMonitoring
+DisableOnAccessProtection
+DisableScanOnRealtimeEnable
+DisableIOAVProtection
+
+# Herramientas de control remoto (proceso=nombre visible)
+[remote]
+anydesk=AnyDesk
+teamviewer=TeamViewer
+rustdesk=RustDesk
+ultraviewer=UltraViewer
+screenconnect=ScreenConnect
+connectwise=ConnectWise
+atera=Atera
+splashtop=Splashtop
+supremo=Supremo
+rutserv=Remote Utilities
+rfusclient=Remote Utilities
+ammyy=Ammyy Admin
+client32=NetSupport (muy usado como RAT)
+radmin=Radmin
+dwagent=DWService
+meshagent=MeshCentral
+tacticalrmm=Tactical RMM
+zaservice=Zoho Assist
+action1=Action1
+ngrok=ngrok (túnel)
+
+# Puertos remotos típicos de RAT, backdoors y pools de minería
+[port]
+4444=Metasploit / backdoor
+1337=backdoor
+31337=backdoor
+6666=bot IRC
+6667=bot IRC
+6697=bot IRC
+3333=pool de minería
+5555=pool de minería / ADB
+7777=pool de minería
+14444=pool de minería Monero
+14433=pool de minería Monero
+45700=pool de minería Monero
+9999=pool de minería
+1604=DarkComet RAT
+5552=njRAT
+1177=njRAT
+2404=Remcos RAT
+8808=AsyncRAT
+6606=AsyncRAT
+7707=AsyncRAT
+9050=Tor
+9150=Tor
+
+# Marcadores de criptominero en procesos
+[miner]
+xmrig
+stratum+
+--donate-level
+nanominer
+lolminer
+
+# Ransomware (expresiones regulares)
+[ransom]
+note=(readme.*(decrypt|restore|recover)|how.?to.?(decrypt|restore|recover|back)|decrypt.?(files|instructions)|restore.?files|_readme\.txt|!!!.*\.txt|recovery.?key|your.?files)
+ext=\.(locked|crypt|crypted|encrypted|enc|djvu|stop|lockbit|conti|ryuk|phobos|makop|dharma|wncry|wnry|cerber|locky|zepto|crysis|stopc|ransom|pay2key)$
+
+# Laboratorio · comportamientos por APIs / palabras clave:  peso | grupo | lista
+[api]
+12|Inyección en otros procesos (T1055)|VirtualAllocEx,WriteProcessMemory,CreateRemoteThread,NtUnmapViewOfSection,ZwUnmapViewOfSection,QueueUserAPC,SetThreadContext,NtCreateThreadEx,RtlCreateUserThread
+12|Captura de teclado / keylogger (T1056.001)|SetWindowsHookExA,SetWindowsHookExW,GetAsyncKeyState,GetKeyboardState,RegisterRawInputDevices
+5|Captura de pantalla / espionaje (T1113)|BitBlt,GetDesktopWindow,PrintWindow,CopyFromScreen
+5|Portapapeles: robo o 'clipper' de criptomonedas (T1115)|GetClipboardData,SetClipboardData,AddClipboardFormatListener
+5|Anti-análisis / anti-debug (T1622)|IsDebuggerPresent,CheckRemoteDebuggerPresent,NtQueryInformationProcess,OutputDebugString
+5|Cifrado de archivos (posible ransomware, T1486)|CryptEncrypt,BCryptEncrypt,CryptGenKey,CryptImportKey,CryptAcquireContext
+5|Descarga y comunicación por red (T1105/T1071)|URLDownloadToFile,InternetOpenUrl,InternetReadFile,WinHttpOpen,HttpSendRequest,WSAStartup,WebClient,HttpClient,DownloadString
+5|Persistencia / servicios (T1543/T1547)|CreateServiceA,CreateServiceW,RegSetValueEx,RegCreateKeyEx,ITaskService,schtasks
+5|Escalada de privilegios (T1134)|AdjustTokenPrivileges,SeDebugPrivilege,ImpersonateLoggedOnUser,DuplicateTokenEx
+12|Robo de credenciales / navegador (T1555)|CryptUnprotectData,Login Data,Local State,logins.json,key4.db,wallet.dat,Telegram Desktop,discord\Local Storage
+12|Borrado de copias de seguridad (T1490)|vssadmin,delete shadows,wbadmin,shadowcopy
+12|Desactivar defensas (T1562)|Set-MpPreference,DisableRealtimeMonitoring,Add-MpPreference,ExclusionPath,netsh advfirewall set
+
+# Laboratorio · IOC en cadenas:  peso | descripción | expresión regular
+[ioc]
+35|Webhook de Discord: forma típica en que los ladrones de datos envían lo robado|discord(app)?\.com/api/webhooks
+35|Bot de Telegram embebido: exfiltración típica de 'stealers'|api\.telegram\.org/bot
+20|Usa servicios de 'paste', túneles o DNS dinámico (servidores de control de malware)|pastebin\.com/raw|paste\.ee|hastebin|ngrok\.io|ngrok-free|trycloudflare\.com|duckdns\.org|no-ip\.|ddns\.net
+40|Criptominero (pool/configuración de minería) T1496|stratum\+(tcp|ssl)|xmrig|--donate-level|cryptonight|randomx
+10|Busca máquinas virtuales/herramientas de análisis (evasión, T1497)|VirtualBox|VBoxService|vmware|qemu|SbieDll|sandboxie|wireshark|procmon|x64dbg|ollydbg|ida64
