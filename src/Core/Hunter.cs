@@ -499,7 +499,10 @@ namespace Gutiti
 
         static readonly string[] OfficeLike = { "winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe", "msaccess.exe", "mspub.exe", "acrord32.exe", "acrobat.exe", "wmplayer.exe", "vlc.exe", "foxitreader.exe", "hwp.exe" };
         static readonly string[] BrowserLike = { "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "brave.exe", "iexplore.exe", "vivaldi.exe" };
-        static readonly string[] Shells = { "powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe" };
+        public static bool IsShell(string name) { return Shells.Contains((name ?? "").ToLowerInvariant()); }
+        /// <summary>Programas que, si abren una consola, es señal de ataque (documentos, navegadores, herramientas de Windows abusables).</summary>
+        public static bool IsRiskyLauncher(string name) { string n = (name ?? "").ToLowerInvariant(); return OfficeLike.Contains(n) || BrowserLike.Contains(n) || PathUtil.Lol.Contains(n); }
+        static readonly string[] Shells = { "powershell.exe", "pwsh.exe", "cmd.exe", "bash.exe", "sh.exe", "mintty.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe" };
         static Dictionary<string, string> RemoteTools { get { return Defs.Pairs("remote"); } }
 
         void Processes()
@@ -568,7 +571,7 @@ namespace Gutiti
                         bool risky = OfficeLike.Contains(on) || BrowserLike.Contains(on) || PathUtil.Lol.Contains(on);
                         if (osig.Signed && !osig.Microsoft && !risky)
                         {
-                            a.Sev = Sev.Alto;
+                            a.Sev = Sev.Medio; // igual que en la vigilancia en tiempo real: sospechoso, no peligroso
                             a.Reason += " · lanzado por " + origin.Name + ", un programa firmado por " + osig.Signer + ". Herramientas de desarrollo y de automatización hacen esto legítimamente: verifica que sea tuyo.";
                         }
                     }
