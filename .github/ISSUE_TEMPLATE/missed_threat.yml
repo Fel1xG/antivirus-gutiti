@@ -1,0 +1,24 @@
+name: Missed threat / new detection idea
+description: Something malicious that Gutiti did not detect, or an indicator worth adding
+title: "[Detection] "
+labels: ["detection"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What should be detected
+      description: Malware family, technique (MITRE ATT&CK id if you know it), persistence method, PUP name…
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence / sources
+      description: Public reports, SHA-256 hashes, registry keys, command lines. Never upload live malware here.
+    validations:
+      required: true
+  - type: textarea
+    id: rule
+    attributes:
+      label: Suggested rule (optional)
+      description: If it fits `definitions/gutiti-defs.txt`, which section and entry?

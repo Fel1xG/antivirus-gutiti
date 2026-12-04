@@ -171,7 +171,7 @@ namespace Gutiti
         public bool Signed;
         public bool Catalog;
         public string Signer = "";
-        public bool Microsoft { get { return Signer.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) >= 0 || (Catalog && Signer.Length == 0); } }
+        public bool Microsoft { get { return Signer.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) >= 0 || Catalog; } } // en el catálogo de Windows = parte del sistema
     }
 
     static class Sig
@@ -634,6 +634,7 @@ namespace Gutiti
             foreach (var t in LookTargets)
             {
                 if (n == t) return false;
+                if (n == "service") continue; // nombre común de programas legítimos
                 if (Distance(n, t) == 1 || n == t.Replace("o", "0") || n == t.Replace("l", "1") || n == t + "32" || n == t + "s" && t != "services")
                     return true;
             }

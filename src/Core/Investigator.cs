@@ -146,8 +146,8 @@ namespace Gutiti
             R.AppendLine("   " + Describe(f));
             foreach (var o in persist.Where(x => x.Fixable)) R.AppendLine("   + también: " + Describe(o));
             R.AppendLine();
-            R.AppendLine("9 ▸ EJECUCIÓN: requiere tu autorización (botón NEUTRALIZAR).");
-            R.AppendLine("10 ▸ RE-VERIFICACIÓN: después de neutralizar, Gutiti comprueba que no quede activo.");
+            R.AppendLine("9 ▸ EJECUCIÓN: requiere tu autorización (botón Solucionar).");
+            R.AppendLine("10 ▸ RE-VERIFICACIÓN: después de solucionarlo, Gutiti comprueba que no quede activo.");
             return R.ToString();
         }
 

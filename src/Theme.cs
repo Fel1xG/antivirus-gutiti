@@ -9,28 +9,33 @@ namespace Gutiti
 {
     static class Theme
     {
-        public static readonly Color Bg = Color.FromArgb(10, 10, 9);
-        public static readonly Color Panel = Color.FromArgb(21, 20, 17);
-        public static readonly Color PanelAlt = Color.FromArgb(25, 24, 20);
-        public static readonly Color Panel2 = Color.FromArgb(33, 31, 24);
-        public static readonly Color Border = Color.FromArgb(58, 53, 34);
-        public static readonly Color Text = Color.FromArgb(246, 243, 232);
-        public static readonly Color Dim = Color.FromArgb(168, 160, 132);
-        public static readonly Color Purple = Color.FromArgb(234, 179, 8);
-        public static readonly Color Violet = Color.FromArgb(250, 204, 21);
-        public static readonly Color Cyan = Color.FromArgb(253, 230, 92);
-        public static readonly Color Pink = Color.FromArgb(236, 72, 153);
+        // Paleta grafito, calmada. Un solo color de marca (dorado Gutiti); verde/ámbar/rojo SOLO para estados.
+        public static readonly Color Bg = Color.FromArgb(14, 16, 20);
+        public static readonly Color Panel = Color.FromArgb(22, 25, 32);
+        public static readonly Color PanelAlt = Color.FromArgb(25, 28, 36);
+        public static readonly Color Panel2 = Color.FromArgb(31, 35, 45);
+        public static readonly Color Border = Color.FromArgb(40, 45, 57);
+        public static readonly Color Text = Color.FromArgb(236, 238, 242);
+        public static readonly Color Dim = Color.FromArgb(156, 163, 175);
+        public static readonly Color Faint = Color.FromArgb(107, 114, 128);
+        public static readonly Color Accent = Color.FromArgb(245, 184, 0);
+        public static readonly Color AccentSoft = Color.FromArgb(255, 211, 92);
+        // Nombres antiguos (se mantienen para el código existente; ahora son la misma familia de marca)
+        public static readonly Color Purple = Accent;
+        public static readonly Color Violet = Accent;
+        public static readonly Color Cyan = AccentSoft;
+        public static readonly Color Pink = Color.FromArgb(239, 68, 68);
         public static readonly Color Green = Color.FromArgb(34, 197, 94);
-        public static readonly Color Amber = Color.FromArgb(251, 191, 36);
+        public static readonly Color Amber = Color.FromArgb(245, 158, 11);
         public static readonly Color Orange = Color.FromArgb(249, 115, 22);
         public static readonly Color Red = Color.FromArgb(239, 68, 68);
-        public static readonly Color Sky = Color.FromArgb(125, 211, 252);
-        public static readonly Color Slate = Color.FromArgb(100, 116, 139);
-        public static readonly Color ConsoleBg = Color.FromArgb(5, 5, 4);
-        public static readonly Color Selection = Color.FromArgb(70, 58, 8);
+        public static readonly Color Sky = Color.FromArgb(125, 168, 252);
+        public static readonly Color Slate = Color.FromArgb(120, 128, 142);
+        public static readonly Color ConsoleBg = Color.FromArgb(10, 12, 15);
+        public static readonly Color Selection = Color.FromArgb(52, 46, 24);
 
-        public static readonly Color OnAccent = Color.FromArgb(14, 13, 10); // texto sobre amarillo
-        public const string Maker = "Hecho por LM LaborSoft SpA";
+        public static readonly Color OnAccent = Color.FromArgb(20, 18, 10); // texto sobre dorado
+        public const string Maker = "Creado y desarrollado por Fel1xG";
 
         public static float Scale = 1f;
         public static string IconFont = "Segoe MDL2 Assets";
@@ -40,22 +45,33 @@ namespace Gutiti
             using (var b = new Bitmap(1, 1))
             using (var g = Graphics.FromImage(b))
                 Scale = g.DpiX / 96f;
-            try
-            {
-                using (var fc = new InstalledFontCollection())
-                    foreach (var f in fc.Families)
-                        if (f.Name == "Segoe Fluent Icons") IconFont = f.Name;
-            }
+            try { using (var f = new Font("Segoe Fluent Icons", 10f)) if (f.Name == "Segoe Fluent Icons") IconFont = f.Name; }
             catch { }
         }
 
         public static int S(float v) { return (int)Math.Round(v * Scale); }
 
-        public static Font F(float size) { return new Font("Segoe UI", size, FontStyle.Regular); }
-        public static Font F(float size, FontStyle st) { return new Font("Segoe UI", size, st); }
-        public static Font Semi(float size) { return new Font("Segoe UI Semibold", size, FontStyle.Regular); }
-        public static Font Icon(float size) { return new Font(IconFont, size, FontStyle.Regular); }
-        public static Font Mono(float size) { return new Font("Consolas", size, FontStyle.Regular); }
+        static readonly System.Collections.Generic.Dictionary<string, Font> fonts = new System.Collections.Generic.Dictionary<string, Font>();
+        static Font Cached(string family, float size, FontStyle st)
+        {
+            string k = family + "|" + size + "|" + (int)st;
+            lock (fonts)
+            {
+                Font f;
+                if (!fonts.TryGetValue(k, out f)) { f = new Font(family, size, st); fonts[k] = f; }
+                return f;
+            }
+        }
+        public static Font F(float size) { return Cached("Segoe UI", size, FontStyle.Regular); }
+        public static Font F(float size, FontStyle st) { return Cached("Segoe UI", size, st); }
+        public static Font Semi(float size) { return Cached("Segoe UI Semibold", size, FontStyle.Regular); }
+        public static Font Light(float size) { return Cached("Segoe UI Light", size, FontStyle.Regular); }
+        public static Font Icon(float size) { return Cached(IconFont, size, FontStyle.Regular); }
+        public static Font Mono(float size) { return Cached("Consolas", size, FontStyle.Regular); }
+
+        public static readonly StringFormat Center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        public static readonly StringFormat Left = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+        public static readonly StringFormat TopLeft = new StringFormat { Trimming = StringTrimming.EllipsisWord };
 
         public static Color SevColor(Sev s)
         {
@@ -73,11 +89,49 @@ namespace Gutiti
         {
             switch (s)
             {
-                case Sev.Critico: return "CRÍTICO";
-                case Sev.Alto: return "ALTO";
-                case Sev.Medio: return "MEDIO";
-                case Sev.Bajo: return "BAJO";
-                default: return "INFO";
+                case Sev.Critico: return "Peligroso";
+                case Sev.Alto: return "Riesgo alto";
+                case Sev.Medio: return "Sospechoso";
+                case Sev.Bajo: return "Poco riesgo";
+                default: return "Info";
+            }
+        }
+
+        /// <summary>Nombre de categoría en palabras de todos los días.</summary>
+        public static string CatName(string c)
+        {
+            switch (c)
+            {
+                case "Inicio": return "Se inicia con Windows";
+                case "Tarea programada": return "Tarea programada";
+                case "Servicio": return "Servicio";
+                case "Driver": return "Controlador";
+                case "Proceso": return "Programa abierto";
+                case "Secuestro": return "Ajuste alterado";
+                case "Persistencia WMI": return "Ejecución oculta";
+                case "Persistencia": return "Se inicia con Windows";
+                case "Extensión": return "Extensión del navegador";
+                case "Programa": return "Programa instalado";
+                case "Origen": return "Descarga";
+                case "Amenaza": return "Detectado por Defender";
+                case "Defender": return "Microsoft Defender";
+                case "Protección": return "Protección de Windows";
+                case "Unidad": case "USB": return "Disco o USB";
+                case "Acceso remoto": return "Control remoto";
+                default: return c;
+            }
+        }
+
+        public static string StatusName(string s)
+        {
+            switch (s)
+            {
+                case "Neutralizado": return "Solucionado";
+                case "Verificado": return "Solucionado ✓";
+                case "Persiste": return "Sigue activo";
+                case "Error": return "No se pudo";
+                case "Manual": return "Paso manual";
+                default: return s ?? "";
             }
         }
 
@@ -88,9 +142,9 @@ namespace Gutiti
                 case LogKind.Ok: return Green;
                 case LogKind.Warn: return Amber;
                 case LogKind.Bad: return Color.FromArgb(255, 110, 110);
-                case LogKind.Accent: return Cyan;
+                case LogKind.Accent: return AccentSoft;
                 case LogKind.Dim: return Dim;
-                default: return Color.FromArgb(200, 206, 228);
+                default: return Color.FromArgb(205, 210, 220);
             }
         }
 

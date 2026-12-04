@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32;
@@ -21,6 +22,16 @@ namespace Gutiti
                 try { return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }
                 catch { return false; }
             }
+        }
+
+        /// <summary>
+        /// Abre una URL o un archivo con los permisos del usuario, no de administrador.
+        /// El Explorador ya está corriendo sin elevar y es quien abre el navegador o el visor.
+        /// </summary>
+        public static void OpenAsUser(string target)
+        {
+            if (string.IsNullOrEmpty(target)) return;
+            Process.Start(new ProcessStartInfo(Path.Combine(PathUtil.WinDir, "explorer.exe"), "\"" + target.Replace("\"", "") + "\"") { UseShellExecute = false });
         }
 
         public static bool CanQuarantine(string path)
@@ -54,7 +65,8 @@ namespace Gutiti
                 if (p.ProcessName.ToLowerInvariant().Contains("anydesk")) return false;
                 string f = "";
                 try { f = p.MainModule.FileName; } catch { }
-                if (f.Length > 0 && PathUtil.IsWindows(f) && !PathUtil.Lol.Contains(Path.GetFileName(f))) return false;
+                if (f.Length == 0) return false; // proceso protegido o ilegible: no se puede verificar qué es
+                if (PathUtil.IsWindows(f) && !PathUtil.Lol.Contains(Path.GetFileName(f))) return false;
                 return true;
             }
             catch { return false; }
@@ -76,8 +88,47 @@ namespace Gutiti
 
     static class Quarantine
     {
-        public static readonly string Root = Path.Combine(PathUtil.SysDrive, "GutitiCuarentena");
+        /// <summary>
+        /// %ProgramData%\Gutiti\Cuarentena con permisos SOLO para Administradores y SYSTEM.
+        /// Así un programa sin permisos no puede editar el índice ni los respaldos para que "Restaurar" ejecute algo como administrador.
+        /// </summary>
+        public static readonly string Root = Path.Combine(PathUtil.ProgramData, @"Gutiti\Cuarentena");
+        public static readonly string LegacyRoot = Path.Combine(PathUtil.SysDrive, "GutitiCuarentena");
         static string session;
+        static bool secured;
+
+        public static void EnsureRoot()
+        {
+            Directory.CreateDirectory(Root);
+            if (secured) return;
+            var sec = new DirectorySecurity();
+            sec.SetAccessRuleProtection(true, false); // sin herencia (C:\ da Modificar a cualquier usuario)
+            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            foreach (var who in new[] { admins, system })
+                sec.AddAccessRule(new FileSystemAccessRule(who, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            sec.SetOwner(admins);
+            Directory.SetAccessControl(Root, sec);
+            secured = true;
+        }
+
+        /// <summary>Solo se restaura algo guardado dentro de la cuarentena protegida.</summary>
+        static bool InsideRoot(string p)
+        {
+            if (string.IsNullOrEmpty(p)) return false;
+            try { return Path.GetFullPath(p).StartsWith(Path.GetFullPath(Root).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase); }
+            catch { return false; }
+        }
+
+        /// <summary>Nombre único dentro de la sesión (evita que dos respaldos con el mismo nombre se pisen).</summary>
+        public static string NewFile(string name)
+        {
+            string clean = new string((name ?? "archivo").Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray());
+            string dest = Path.Combine(Session, clean);
+            int i = 1;
+            while (File.Exists(dest)) dest = Path.Combine(Session, Path.GetFileNameWithoutExtension(clean) + "." + (i++) + Path.GetExtension(clean));
+            return dest;
+        }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern bool MoveFileEx(string existing, string newName, int flags);
@@ -88,9 +139,10 @@ namespace Gutiti
             {
                 if (session == null)
                 {
+                    EnsureRoot();
                     session = Path.Combine(Root, DateTime.Now.ToString("yyyyMMdd_HHmmss"));
                     Directory.CreateDirectory(session);
-                    try { File.WriteAllText(Path.Combine(Root, "LEEME.txt"), "Cuarentena de Antivirus Gutiti.\r\nLos archivos tienen extensión .gutiti y NO se pueden ejecutar.\r\nindice.tsv registra la ruta original de cada uno; se restauran desde Gutiti → THREAT NEUTRALIZATION.\r\n"); } catch { }
+                    try { File.WriteAllText(Path.Combine(Root, "LEEME.txt"), "Cuarentena de Antivirus Gutiti.\r\nLos archivos aislados se guardan con extensión .gutiti para que no se abran por accidente con doble clic.\r\nSolo Administradores y SYSTEM pueden leer o modificar esta carpeta.\r\nindice.tsv registra la ruta original de cada uno; se restauran desde Gutiti.\r\n"); } catch { }
                 }
                 return session;
             }
@@ -100,9 +152,12 @@ namespace Gutiti
 
         public static void Record(string kind, string original, string stored, string note)
         {
-            var e = new QEntry { Time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), Kind = kind, Original = original, Stored = stored, Note = note };
+            var e = new QEntry { Time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), Kind = kind, Original = Clean(original), Stored = Clean(stored), Note = Clean(note) };
+            EnsureRoot();
             lock (Root) File.AppendAllText(Index, e.Line() + "\r\n", Encoding.UTF8);
         }
+
+        static string Clean(string v) { return (v ?? "").Replace("\t", " ").Replace("\r", " ").Replace("\n", " "); }
 
         public static List<QEntry> Entries()
         {
@@ -117,9 +172,7 @@ namespace Gutiti
             if (!Safety.CanQuarantine(path)) { log("   Protegido, no se toca: " + path, LogKind.Warn); return false; }
             KillByPath(path, log);
             string sha = Forensic.Sha256(path);
-            string dest = Path.Combine(Session, Path.GetFileName(path) + ".gutiti");
-            int i = 1;
-            while (File.Exists(dest)) dest = Path.Combine(Session, Path.GetFileName(path) + "." + (i++) + ".gutiti");
+            string dest = NewFile(Path.GetFileName(path) + ".gutiti");
             try
             {
                 File.SetAttributes(path, FileAttributes.Normal);
@@ -130,11 +183,21 @@ namespace Gutiti
             }
             catch (Exception ex)
             {
-                // Archivo bloqueado (rootkit o en uso): se elimina antes de que Windows lo cargue en el próximo arranque
-                if (MoveFileEx(path, null, 4))
+                // Archivo bloqueado (en uso): primero se guarda una COPIA en cuarentena y recién entonces
+                // se programa su eliminación para el próximo arranque. Sin copia no se borra nada.
+                bool copied = false;
+                try
                 {
-                    Record("BORRADO-AL-REINICIAR", path, "", "sha256=" + sha + " · " + ex.Message);
-                    log("   ⟳ Bloqueado (" + ex.Message + "): se eliminará al REINICIAR antes de que cargue.", LogKind.Warn);
+                    using (var src = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var dst = new FileStream(dest, FileMode.CreateNew, FileAccess.Write))
+                        src.CopyTo(dst);
+                    copied = true;
+                }
+                catch { try { if (File.Exists(dest)) File.Delete(dest); } catch { } }
+                if (copied && MoveFileEx(path, null, 4))
+                {
+                    Record("BORRADO-AL-REINICIAR", path, dest, "sha256=" + sha + " · " + ex.Message);
+                    log("   ⟳ En uso (" + ex.Message + "): copia guardada en cuarentena; el original se elimina al REINICIAR.", LogKind.Warn);
                     return true;
                 }
                 log("   ✖ No se pudo aislar " + path + ": " + ex.Message, LogKind.Bad);
@@ -162,15 +225,24 @@ namespace Gutiti
         {
             try
             {
-                if (e.Kind == "ARCHIVO")
+                if (e.Kind != "SERVICIO" && !InsideRoot(e.Stored)) { log("Respaldo fuera de la cuarentena protegida: no se restaura por seguridad (" + e.Stored + ")", LogKind.Bad); return false; }
+                if (!string.IsNullOrEmpty(e.Stored) && e.Kind != "SERVICIO" && !File.Exists(e.Stored)) { log("El respaldo ya no existe: " + e.Stored, LogKind.Bad); return false; }
+                if (e.Kind == "ARCHIVO" || e.Kind == "BORRADO-AL-REINICIAR")
                 {
                     if (File.Exists(e.Original)) { log("Ya existe un archivo en " + e.Original, LogKind.Warn); return false; }
                     Directory.CreateDirectory(Path.GetDirectoryName(e.Original));
                     File.Move(e.Stored, e.Original);
                 }
+                else if (e.Kind == "HOSTS" || e.Kind == "ATAJO")
+                {
+                    if (File.Exists(e.Original)) File.SetAttributes(e.Original, FileAttributes.Normal);
+                    File.Copy(e.Stored, e.Original, true);
+                    if (e.Kind == "HOSTS") Shell.Run(Path.Combine(Environment.SystemDirectory, "ipconfig.exe"), "/flushdns");
+                }
                 else if (e.Kind == "REGISTRO")
                 {
-                    int rc = Shell.Run(Path.Combine(Environment.SystemDirectory, "reg.exe"), "import \"" + e.Stored + "\"");
+                    string view = e.Note == "32" ? " /reg:32" : " /reg:64";
+                    int rc = Shell.Run(Path.Combine(Environment.SystemDirectory, "reg.exe"), "import \"" + e.Stored + "\"" + view);
                     if (rc != 0) { log("reg import falló (" + rc + ")", LogKind.Bad); return false; }
                 }
                 else if (e.Kind == "TAREA")
@@ -181,7 +253,9 @@ namespace Gutiti
                 else if (e.Kind == "SERVICIO")
                 {
                     string start = string.IsNullOrEmpty(e.Note) ? "demand" : e.Note;
-                    Shell.Run(Path.Combine(Environment.SystemDirectory, "sc.exe"), "config \"" + e.Original + "\" start= " + start);
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(start, "^(boot|system|auto|demand|disabled)$")) start = "demand";
+                    int rc = Shell.Run(Path.Combine(Environment.SystemDirectory, "sc.exe"), "config \"" + e.Original.Replace("\"", "") + "\" start= " + start);
+                    if (rc != 0) { log("sc config falló (" + rc + ")", LogKind.Bad); return false; }
                 }
                 else { log("Esta acción no se puede deshacer automáticamente: " + e.Kind, LogKind.Warn); return false; }
                 Record("RESTAURADO", e.Original, e.Stored, e.Kind);
@@ -217,13 +291,23 @@ namespace Gutiti
             log("Creando punto de restauración del sistema (para poder deshacer todo)…", LogKind.Accent);
             try
             {
-                using (var k = Reg.Open("HKLM", "64", @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore", true))
-                    if (k != null) k.SetValue("SystemRestorePointCreationFrequency", 0, RegistryValueKind.DWord);
-                var sr = new ManagementClass(new ManagementScope(@"\\.\root\default"), new ManagementPath("SystemRestore"), null);
-                try { sr.InvokeMethod("Enable", new object[] { PathUtil.SysDrive }); } catch { }
-                object rc = sr.InvokeMethod("CreateRestorePoint", new object[] { "Antivirus Gutiti - antes de neutralizar", 12, 100 });
+                const string srKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore";
+                object oldFreq = Reg.Get("HKLM", "64", srKey, "SystemRestorePointCreationFrequency");
+                object rc;
+                try
+                {
+                    using (var k = Reg.Open("HKLM", "64", srKey, true))
+                        if (k != null) k.SetValue("SystemRestorePointCreationFrequency", 0, RegistryValueKind.DWord);
+                    var sr = new ManagementClass(new ManagementScope(@"\\.\root\default"), new ManagementPath("SystemRestore"), null);
+                    rc = sr.InvokeMethod("CreateRestorePoint", new object[] { "Antivirus Gutiti - antes de solucionar", 12, 100 });
+                }
+                finally
+                {
+                    using (var k = Reg.Open("HKLM", "64", srKey, true))
+                        if (k != null) { if (oldFreq == null) k.DeleteValue("SystemRestorePointCreationFrequency", false); else k.SetValue("SystemRestorePointCreationFrequency", oldFreq, RegistryValueKind.DWord); }
+                }
                 if (Convert.ToInt32(rc) == 0) { log("✔ Punto de restauración creado.", LogKind.Ok); return true; }
-                log("No se pudo crear el punto de restauración (código " + rc + "). Se continúa: igual todo queda en cuarentena.", LogKind.Warn);
+                log("No se pudo crear el punto de restauración (código " + rc + "; puede que Restaurar sistema esté apagado). Se continúa: los cambios igual quedan respaldados en la cuarentena.", LogKind.Warn);
             }
             catch (Exception ex) { log("Punto de restauración no disponible: " + ex.Message, LogKind.Warn); }
             return false;
@@ -246,7 +330,7 @@ namespace Gutiti
 
                     case Fix.RegValue:
                         {
-                            BackupKey(d[0], d[1], d[2]);
+                            if (!BackupKey(d[0], d[1], d[2])) throw new Exception("no se pudo respaldar la clave; por seguridad no se modifica");
                             using (var k = Reg.Open(d[0], d[1], d[2], true))
                                 if (k != null) k.DeleteValue(d[3], false);
                             using (var k = Reg.Open(d[0], d[1], d[2]))
@@ -256,14 +340,14 @@ namespace Gutiti
                         }
                     case Fix.RegKey:
                         {
-                            BackupKey(d[0], d[1], d[2]);
+                            if (!BackupKey(d[0], d[1], d[2])) throw new Exception("no se pudo respaldar la clave; por seguridad no se modifica");
                             using (var r = Reg.Root(d[0], d[1])) r.DeleteSubKeyTree(d[2], false);
                             log("   ✔ Clave eliminada (respaldo en cuarentena)", LogKind.Ok);
                             break;
                         }
                     case Fix.RegSet:
                         {
-                            BackupKey(d[0], d[1], d[2]);
+                            if (!BackupKey(d[0], d[1], d[2])) throw new Exception("no se pudo respaldar la clave; por seguridad no se modifica");
                             using (var r = Reg.Root(d[0], d[1]))
                             using (var k = r.CreateSubKey(d[2]))
                             {
@@ -276,9 +360,12 @@ namespace Gutiti
                         }
                     case Fix.Task:
                         {
+                            if (d[0].StartsWith("\\Microsoft\\", StringComparison.OrdinalIgnoreCase))
+                            { manual.Add("La tarea " + d[0] + " está en la carpeta de Windows. Revísala en el Programador de tareas; Gutiti no borra tareas del sistema."); f.Status = "Manual"; return true; }
                             string xml = Path.Combine(Environment.SystemDirectory, "Tasks") + d[0];
-                            string bak = Path.Combine(Quarantine.Session, "tarea_" + Path.GetFileName(d[0]) + ".xml");
-                            try { File.Copy(xml, bak, true); Quarantine.Record("TAREA", d[0], bak, ""); } catch { }
+                            string bak = Quarantine.NewFile("tarea_" + Path.GetFileName(d[0]) + ".xml");
+                            File.Copy(xml, bak, false);
+                            Quarantine.Record("TAREA", d[0], bak, "");
                             int rc = Shell.Run(Sys("schtasks.exe"), "/Delete /TN \"" + d[0] + "\" /F");
                             if (rc != 0 && File.Exists(xml)) throw new Exception("schtasks devolvió " + rc);
                             log("   ✔ Tarea eliminada (XML respaldado)", LogKind.Ok);
@@ -288,6 +375,17 @@ namespace Gutiti
                         {
                             string start = "demand";
                             object st = Reg.Get("HKLM", "64", @"SYSTEM\CurrentControlSet\Services\" + d[0], "Start");
+                            string img = PathUtil.ExtractExe(PathUtil.Expand(Reg.Str(Reg.Get("HKLM", "64", @"SYSTEM\CurrentControlSet\Services\" + d[0], "ImagePath")) ?? ""));
+                            if (img.StartsWith(@"\SystemRoot\", StringComparison.OrdinalIgnoreCase)) img = PathUtil.WinDir + img.Substring(11);
+                            else if (img.StartsWith(@"system32\", StringComparison.OrdinalIgnoreCase)) img = Path.Combine(PathUtil.WinDir, img);
+                            int stv = st == null ? 3 : Convert.ToInt32(st);
+                            var isig = File.Exists(img) ? Sig.Check(img) : null;
+                            if (stv <= 1 || (isig != null && isig.Signed && isig.Microsoft) || (img.Length > 0 && PathUtil.IsWindows(img) && (isig == null || isig.Signed)))
+                            {
+                                manual.Add("El servicio/driver '" + d[0] + "' es de arranque o del sistema: deshabilitarlo podría impedir que Windows inicie. Revísalo con un técnico o con el escaneo de arranque de Defender.");
+                                f.Status = "Manual";
+                                return true;
+                            }
                             if (st != null) start = new[] { "boot", "system", "auto", "demand", "disabled" }[Math.Min(4, Math.Max(0, Convert.ToInt32(st)))];
                             Quarantine.Record("SERVICIO", d[0], "", start);
                             Shell.Run(Sys("sc.exe"), "stop \"" + d[0] + "\"");
@@ -333,7 +431,10 @@ namespace Gutiti
                                 try
                                 {
                                     var p = Process.GetProcessById(pid);
-                                    if (!Safety.CanKill(p)) throw new Exception("proceso protegido");
+                                    if (!Safety.CanKill(p)) throw new Exception("proceso protegido o imposible de verificar");
+                                    string now = ""; try { now = p.MainModule.FileName; } catch { }
+                                    if (!string.IsNullOrEmpty(f.Path) && !string.Equals(now, f.Path, StringComparison.OrdinalIgnoreCase))
+                                    { log("   (el PID " + pid + " ahora es otro programa: no se toca)", LogKind.Dim); break; }
                                     p.Kill(); p.WaitForExit(3000);
                                     log("   ✔ Proceso " + pid + " detenido", LogKind.Ok);
                                 }
@@ -348,13 +449,22 @@ namespace Gutiti
                     case Fix.Hosts:
                         {
                             string hosts = Path.Combine(Environment.SystemDirectory, @"drivers\etc\hosts");
-                            string bak = Path.Combine(Quarantine.Session, "hosts.bak");
-                            File.Copy(hosts, bak, true);
-                            Quarantine.Record("ARCHIVO", hosts + " (contenido)", bak, "copia del hosts original");
+                            string bak = Quarantine.NewFile("hosts.bak");
+                            File.Copy(hosts, bak, false);
+                            Quarantine.Record("HOSTS", hosts, bak, "copia del hosts antes de limpiarlo");
+                            var lines = File.ReadAllLines(hosts);
+                            int off = 0;
+                            for (int i = 0; i < lines.Length; i++)
+                            {
+                                string t = lines[i].Trim();
+                                if (t.Length == 0 || t.StartsWith("#")) continue;
+                                bool sec = Hunter.HostsLineIsMalicious(t) || Hunter.HostsSecurityRx.IsMatch(t);
+                                if (sec) { lines[i] = "# [desactivada por Antivirus Gutiti " + DateTime.Now.ToString("dd/MM/yyyy") + "] " + lines[i]; off++; }
+                            }
                             File.SetAttributes(hosts, FileAttributes.Normal);
-                            File.WriteAllText(hosts, "# Archivo hosts restaurado por Antivirus Gutiti (" + DateTime.Now.ToString("dd/MM/yyyy") + ")\r\n#\r\n# 127.0.0.1       localhost\r\n# ::1             localhost\r\n");
+                            File.WriteAllLines(hosts, lines);
                             Shell.Run(Sys("ipconfig.exe"), "/flushdns");
-                            log("   ✔ hosts restaurado al original de Windows", LogKind.Ok);
+                            log("   ✔ hosts: " + off + " línea(s) peligrosa(s) desactivada(s); el resto se conserva", LogKind.Ok);
                             break;
                         }
                     case Fix.Proxy:
@@ -393,18 +503,21 @@ namespace Gutiti
                         }
                     case Fix.Shortcut:
                         {
-                            string bak = Path.Combine(Quarantine.Session, Path.GetFileName(d[0]));
-                            File.Copy(d[0], bak, true);
-                            Quarantine.Record("ARCHIVO", d[0], bak, "acceso directo original (copia)");
+                            string bak = Quarantine.NewFile(Path.GetFileName(d[0]));
+                            File.Copy(d[0], bak, false);
+                            Quarantine.Record("ATAJO", d[0], bak, "acceso directo original (copia)");
                             Lnk.ClearArgs(d[0]);
                             log("   ✔ Acceso directo limpiado", LogKind.Ok);
                             break;
                         }
                     case Fix.Uninstall:
                         {
-                            Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + d[0] + "\"") { CreateNoWindow = true, UseShellExecute = false });
-                            manual.Add("Se abrió el desinstalador de: " + f.Title + ". Complétalo en pantalla.");
-                            log("   ✔ Desinstalador abierto", LogKind.Ok);
+                            // La cadena de desinstalación viene del registro (un usuario sin permisos puede escribirla):
+                            // ejecutarla como administrador sería un riesgo. Se abre la lista oficial de Windows.
+                            Safety.OpenAsUser("ms-settings:appsfeatures");
+                            manual.Add("Se abrió Configuración → Aplicaciones. Busca '" + f.Title + "' y pulsa Desinstalar.");
+                            f.Status = "Manual";
+                            log("   ✔ Abierta la lista de aplicaciones de Windows", LogKind.Ok);
                             break;
                         }
                     case Fix.Dns:
@@ -438,16 +551,18 @@ namespace Gutiti
             }
         }
 
-        static void BackupKey(string hive, string view, string path)
+        static bool BackupKey(string hive, string view, string path)
         {
+            using (var k = Reg.Open(hive, view, path)) if (k == null) return true; // no existe: nada que respaldar
             try
             {
                 string safe = new string(path.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray());
                 if (safe.Length > 80) safe = safe.Substring(safe.Length - 80);
-                string file = Path.Combine(Quarantine.Session, "reg_" + safe + "_" + DateTime.Now.ToString("HHmmssfff") + ".reg");
-                if (Reg.Export(hive, view, path, file)) Quarantine.Record("REGISTRO", Reg.Display(hive, view, path), file, "");
+                string file = Quarantine.NewFile("reg_" + safe + ".reg");
+                if (Reg.Export(hive, view, path, file) && File.Exists(file)) { Quarantine.Record("REGISTRO", Reg.Display(hive, view, path), file, view); return true; }
             }
             catch { }
+            return false;
         }
 
         public static long CleanTemp(Action<string, LogKind> log)
