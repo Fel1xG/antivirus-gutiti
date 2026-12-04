@@ -34,12 +34,18 @@ namespace Gutiti
         void L(string s, LogKind k) { if (log != null) log(s, k); }
         void L(string s) { L(s, LogKind.Normal); }
 
+        /// <summary>
+        /// Acciones que Gutiti puede marcar solas: todas reversibles desde la cuarentena.
+        /// Cerrar procesos, deshabilitar servicios/drivers, desinstalar o tocar la red SIEMPRE las decide la persona.
+        /// </summary>
+        static readonly HashSet<Fix> AutoFix = new HashSet<Fix> { Fix.RegValue, Fix.Task, Fix.File, Fix.Wmi, Fix.DefExclusion, Fix.DefThreat, Fix.DefEnable, Fix.RegSet };
+
         Finding Add(Sev sev, string cat, string title, string detail, string path, Fix fix, params string[] data)
         {
             var f = new Finding();
             f.Severity = sev; f.Category = cat; f.Title = title ?? ""; f.Detail = detail ?? ""; f.Path = path ?? "";
             f.FixKind = fix; f.Data = data ?? new string[0];
-            f.Selected = sev >= Sev.Alto && fix != Fix.None && fix != Fix.Manual;
+            f.Selected = sev == Sev.Critico && AutoFix.Contains(fix);
             list.Add(f);
             if (sev >= Sev.Medio)
                 L(string.Format("   [{0}] {1}: {2}", Theme.SevName(sev), cat, f.Title), sev >= Sev.Alto ? LogKind.Bad : LogKind.Warn);
@@ -86,7 +92,7 @@ namespace Gutiti
             };
             for (int i = 0; i < steps.Count; i++)
             {
-                if (Shell.CancelRequested) { L("Cacería detenida por el usuario.", LogKind.Warn); break; }
+                if (Shell.CancelRequested) { L("Revisión detenida por el usuario.", LogKind.Warn); break; }
                 if (progress != null) progress(steps[i].Key, i + 1, steps.Count);
                 L("» [" + (i + 1) + "/" + steps.Count + "] " + steps[i].Key, LogKind.Accent);
                 int before = list.Count;
@@ -220,6 +226,11 @@ namespace Gutiti
                     if (t.Active)
                         Add(Sev.Critico, "Amenaza", t.Name, "Amenaza ACTIVA detectada por Defender" + (t.Executed ? " (llegó a ejecutarse)" : "") + ".\nUbicaciones:\n" + res,
                             t.Resources.FirstOrDefault() ?? "", Fix.DefThreat, t.Id.ToString());
+                    else if (t.Detections >= 2 && t.First != DateTime.MaxValue && (t.Last - t.First).TotalHours < 1)
+                        Add(Sev.Bajo, "Amenaza", t.Name + " (ya tratada · " + t.Detections + " intentos seguidos)",
+                            "Defender la bloqueó " + t.Detections + " veces en " + Math.Max(1, (int)(t.Last - t.First).TotalMinutes) + " minuto(s), el " + t.Last.ToString("dd/MM/yyyy HH:mm") +
+                            ". Suele pasar cuando se intenta abrir o descomprimir el mismo archivo varias veces. No indica que algo la esté reinstalando.\nUbicaciones:\n" + res,
+                            t.Resources.FirstOrDefault() ?? "", Fix.None);
                     else if (t.Detections >= 2)
                         Add(Sev.Alto, "Amenaza", t.Name + " — REINCIDENTE (" + t.Detections + " detecciones)",
                             "Defender la eliminó pero VOLVIÓ a aparecer. Hay un mecanismo de reinfección (tarea, servicio, USB, navegador o programa que la reinstala). Última: " +
@@ -247,7 +258,7 @@ namespace Gutiti
         static readonly string[] RunPaths = {
             @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", @"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
             @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run", @"SOFTWARE\Microsoft\Windows\CurrentVersion\RunServices",
-            @"SOFTWARE\Microsoft\Windows\CurrentVersion\RunServicesOnce", @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows\Run" };
+            @"SOFTWARE\Microsoft\Windows\CurrentVersion\RunServicesOnce" };
 
         void RunKeys()
         {
@@ -255,6 +266,24 @@ namespace Gutiti
                 foreach (var p in RunPaths) RunKey("HKLM", view, p, "todos los usuarios");
             foreach (var sid in Reg.UserSids())
                 foreach (var p in RunPaths) RunKey("HKU", "64", sid + "\\" + p, Reg.UserName(sid));
+
+            // Valores Run/Load de Windows NT\CurrentVersion\Windows (técnica antigua, todavía funciona)
+            var legacy = new List<string[]> { new[] { "HKLM", "64", "" }, new[] { "HKLM", "32", "" } };
+            foreach (var sid in Reg.UserSids()) legacy.Add(new[] { "HKU", "64", sid + "\\" });
+            foreach (var r in legacy)
+            {
+                string kp = r[2] + @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows";
+                foreach (var vn in new[] { "Run", "Load" })
+                {
+                    string cmd = Reg.Str(Reg.Get(r[0], r[1], kp, vn));
+                    if (string.IsNullOrWhiteSpace(cmd)) continue;
+                    var a = PathUtil.Assess(cmd);
+                    if (a.Sev < Sev.Medio) a.Sev = Sev.Medio;
+                    a.Techniques.Add("T1547.001 Registry Run Keys");
+                    AddAssessed(a, "Inicio", "Valor " + vn + " de Windows NT (" + (r[0] == "HKU" ? Reg.UserName(r[2].TrimEnd('\\')) : "todos los usuarios") + ")",
+                        "Comando: " + cmd + "\nClave: " + Reg.Display(r[0], r[1], kp), Fix.RegValue, r[0], r[1], kp, vn);
+                }
+            }
 
             // Active Setup (se ejecuta al iniciar sesión cada usuario)
             foreach (var view in new[] { "64", "32" })
@@ -354,6 +383,8 @@ namespace Gutiti
                         string cmd = cN == null ? "" : cN.InnerText.Trim();
                         string args = aN == null ? "" : aN.InnerText.Trim();
                         string full = (cmd.Contains(" ") && !cmd.StartsWith("\"") ? "\"" + cmd + "\"" : cmd) + " " + args;
+                        // La tarea de inicio del propio Gutiti (\Gutiti\Antivirus Gutiti) no es una amenaza
+                        if (rel.StartsWith(@"\Gutiti\", StringComparison.OrdinalIgnoreCase) && cmd.EndsWith(AppInfo.ExeName, StringComparison.OrdinalIgnoreCase)) continue;
                         var a = PathUtil.Assess(full);
                         string pup = Pup.Match(rel + " " + full);
                         if (pup != null && a.Sev < Sev.Alto) { a.Sev = Sev.Alto; a.Reason = "Tarea de software no deseado conocido (" + pup + "): suele REINSTALARLO · " + a.Reason; }
@@ -390,8 +421,8 @@ namespace Gutiti
                     {
                         string dll = Reg.Str(Reg.Get("HKLM", "64", @"SYSTEM\CurrentControlSet\Services\" + name + @"\Parameters", "ServiceDll"))
                                   ?? Reg.Str(Reg.Get("HKLM", "64", @"SYSTEM\CurrentControlSet\Services\" + name, "ServiceDll"));
-                        if (string.IsNullOrEmpty(dll)) continue;
-                        target = "\"" + PathUtil.Expand(dll) + "\"";
+                        if (!string.IsNullOrEmpty(dll)) target = "\"" + PathUtil.Expand(dll) + "\"";
+                        else if (PathUtil.Expand(path).Trim().TrimStart('"').StartsWith(Path.Combine(Environment.SystemDirectory, "svchost.exe"), StringComparison.OrdinalIgnoreCase)) continue;
                     }
                     var a = PathUtil.Assess(target);
                     string pup = Pup.Match(name + " " + disp + " " + path);
@@ -435,12 +466,12 @@ namespace Gutiti
             // Modo de prueba de firmas (permite drivers sin firma)
             try
             {
-                string bcd = Shell.Capture(Path.Combine(Environment.SystemDirectory, "bcdedit.exe"), "/enum {current}", 15000).ToLowerInvariant();
-                if (Regex.IsMatch(bcd, @"testsigning\s+yes"))
+                string opts = (Reg.Str(Reg.Get("HKLM", "64", @"SYSTEM\CurrentControlSet\Control", "SystemStartOptions")) ?? "").ToUpperInvariant();
+                if (opts.Contains("TESTSIGNING"))
                     Add(Sev.Critico, "Driver", "Modo de prueba de firmas ACTIVADO (testsigning)",
-                        "Windows acepta drivers sin firma. Los rootkits lo activan para cargarse. Gutiti lo desactiva con 'bcdedit /set testsigning off' (requiere reinicio).",
+                        "Windows acepta drivers sin firma. Los rootkits lo activan para cargarse. Se desactiva con 'bcdedit /set testsigning off' en una consola de administrador (requiere reinicio).",
                         "", Fix.Manual).Manual = "Ejecuta en una consola de administrador: bcdedit /set testsigning off  y reinicia.";
-                if (Regex.IsMatch(bcd, @"nointegritychecks\s+yes"))
+                if (opts.Contains("DISABLE_INTEGRITY_CHECKS"))
                     Add(Sev.Critico, "Driver", "Comprobación de integridad de drivers DESACTIVADA", "bcdedit nointegritychecks = Yes. Ejecuta: bcdedit /set nointegritychecks off", "", Fix.Manual)
                         .Manual = "Ejecuta en una consola de administrador: bcdedit /set nointegritychecks off  y reinicia.";
             }
@@ -467,6 +498,7 @@ namespace Gutiti
         }
 
         static readonly string[] OfficeLike = { "winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe", "msaccess.exe", "mspub.exe", "acrord32.exe", "acrobat.exe", "wmplayer.exe", "vlc.exe", "foxitreader.exe", "hwp.exe" };
+        static readonly string[] BrowserLike = { "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "brave.exe", "iexplore.exe", "vivaldi.exe" };
         static readonly string[] Shells = { "powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe" };
         static Dictionary<string, string> RemoteTools { get { return Defs.Pairs("remote"); } }
 
@@ -526,6 +558,20 @@ namespace Gutiti
                 string extra = "Ruta: " + p.Path + "\nPID " + p.Pid + (parent != null ? " · Iniciado por: " + parent.Name + " (PID " + parent.Pid + ")" : "") + (string.IsNullOrEmpty(p.Cmd) ? "" : "\nComando: " + p.Cmd);
                 if (a.Lol)
                 {
+                    // ¿Quién la lanzó? Se sube por la cadena de consolas hasta el programa que las abrió.
+                    var origin = parent; int hops = 0;
+                    while (origin != null && Shells.Contains(origin.Name.ToLowerInvariant()) && hops++ < 6) { ProcInfo up; procs.TryGetValue(origin.Ppid, out up); origin = up; }
+                    if (origin != null && a.Sev == Sev.Critico && !string.IsNullOrEmpty(origin.Path))
+                    {
+                        string on = origin.Name.ToLowerInvariant();
+                        var osig = Sig.Check(origin.Path);
+                        bool risky = OfficeLike.Contains(on) || BrowserLike.Contains(on) || PathUtil.Lol.Contains(on);
+                        if (osig.Signed && !osig.Microsoft && !risky)
+                        {
+                            a.Sev = Sev.Alto;
+                            a.Reason += " · lanzado por " + origin.Name + ", un programa firmado por " + osig.Signer + ". Herramientas de desarrollo y de automatización hacen esto legítimamente: verifica que sea tuyo.";
+                        }
+                    }
                     var pf = AddAssessed(a, "Proceso", p.Name + " (PID " + p.Pid + ")", extra + (parent != null && Sig.Check(parent.Path).Signed ? "\nPadre firmado por: " + Sig.Check(parent.Path).Signer + " (verifica que sea un programa tuyo)" : ""), Fix.Process, "PID", p.Pid.ToString());
                     pf.Selected = false;
                 }
@@ -588,6 +634,13 @@ namespace Gutiti
                     {
                         var esig = Sig.Check(exe);
                         if (!esig.Signed) continue; // proceso no firmado: ya lo evalúa el módulo de procesos
+                        string ext = Path.GetExtension(f).ToLowerInvariant();
+                        if (ext == ".node" || ext == ".pyd")
+                        {
+                            // Módulos nativos de Node.js / Python: casi nunca vienen firmados y los carga el propio programa.
+                            Add(Sev.Bajo, "DLL", fname + " dentro de " + pr.ProcessName + " (PID " + pr.Id + ")", "Módulo nativo sin firma (" + (ext == ".node" ? "Node.js" : "Python") + "). Es normal en programas hechos con estas tecnologías; solo es relevante si no reconoces el programa.\nMódulo: " + f + "\nProceso: " + exe, f, Fix.Manual, "");
+                            continue;
+                        }
                         sev = Sev.Alto; why = "DLL SIN firma cargada dentro de un programa firmado (" + Path.GetFileName(exe) + "): técnica para esconder código malicioso en un proceso confiable (T1574.002)";
                     }
                     var fi = Add(sev, "DLL", fname + " dentro de " + pr.ProcessName + " (PID " + pr.Id + ")", why + "\nDLL: " + f + "\nProceso: " + exe, f, Fix.File, f);
@@ -614,6 +667,7 @@ namespace Gutiti
                     double pct = (p.TotalProcessorTime - t0).TotalMilliseconds / elapsed * 100.0;
                     if (pct < 25) continue;
                     string path = ""; try { path = p.MainModule.FileName; } catch { }
+                    if (path.Length == 0) continue; // proceso protegido del sistema: no se puede verificar, no se acusa
                     var sig = Sig.Check(path);
                     bool sus = !sig.Signed || PathUtil.IsUserWritable(path) || Pup.Match(p.ProcessName) != null;
                     Add(sus ? Sev.Alto : Sev.Info, "Proceso", string.Format("{0} usa {1:0}% de la CPU", p.ProcessName, pct),
@@ -721,7 +775,10 @@ namespace Gutiti
                                         PathUtil.ExtractExe(dbg), Fix.RegValue, "HKLM", view, ifeo + "\\" + sub, "Debugger");
                                 }
                                 object gf = sk.GetValue("GlobalFlag");
-                                if (gf != null && (Convert.ToInt32(gf) & 0x200) != 0)
+                                long gfv = 0;
+                                if (gf is int) gfv = (int)gf;
+                                else if (gf != null) { string gs = gf.ToString().Trim(); if (gs.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) long.TryParse(gs.Substring(2), System.Globalization.NumberStyles.HexNumber, null, out gfv); else long.TryParse(gs, out gfv); }
+                                if ((gfv & 0x200) != 0)
                                 {
                                     string mon = Reg.Str(Reg.Get("HKLM", view, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit\" + sub, "MonitorProcess"));
                                     if (!string.IsNullOrEmpty(mon))
@@ -814,9 +871,12 @@ namespace Gutiti
                                 if (string.IsNullOrEmpty(dll)) continue;
                                 string file = PathUtil.ExtractExe(dll);
                                 if (!File.Exists(file)) continue;
+                                // Apps de la Microsoft Store (MSIX): carpeta protegida que solo Windows puede escribir; su firma va en el paquete, no en el .exe
+                                if (file.IndexOf(@"\Program Files\WindowsApps\", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                                 var sig = Sig.Check(file);
                                 if (sig.Signed) continue;
-                                bool shadows = Reg.Open("HKLM", "64", @"SOFTWARE\Classes\CLSID\" + clsid) != null;
+                                bool shadows;
+                                using (var hk = Reg.Open("HKLM", "64", @"SOFTWARE\Classes\CLSID\" + clsid)) shadows = hk != null;
                                 Add(shadows ? Sev.Critico : PathUtil.IsHighRisk(file) ? Sev.Medio : Sev.Bajo, "Secuestro", "COM " + (shadows ? "secuestrado" : "de usuario") + ": " + clsid + " (" + Reg.UserName(sid) + ")",
                                     (shadows ? "Este objeto COM existe en el sistema y el usuario lo REEMPLAZÓ por un archivo sin firma: " : "Objeto COM de usuario que carga un archivo sin firma: ") + file + " (T1546.015)",
                                     file, Fix.RegKey, "HKU", "64", sid + @"_Classes\CLSID\" + clsid).QuarantineFile = Safety.CanQuarantine(file) && PathUtil.IsUserWritable(file) ? file : null;
@@ -892,6 +952,26 @@ namespace Gutiti
         }
 
         // ═════════════════════════ 15. Configuración de red ═════════════════════════
+        public static readonly Regex HostsSecurityRx = new Regex(@"(^|\.)(microsoft|windowsupdate|defender|smartscreen|avast|kaspersky|eset|malwarebytes|norton|mcafee|bitdefender|virustotal|avg|sophos|trendmicro|f-secure)\b", RegexOptions.IgnoreCase);
+        static readonly Regex HostsSensitiveRx = new Regex(@"(^|\.)(google|gmail|facebook|instagram|whatsapp|paypal|apple|icloud|amazon|mercadolibre|banco|bancoestado|santander|bci|itau|scotiabank|bank)\b", RegexOptions.IgnoreCase);
+
+        static string HostsName(string line)
+        {
+            var p = Regex.Split(line.Split('#')[0].Trim(), @"\s+");
+            return p.Length > 1 ? p[1] : "";
+        }
+
+        /// <summary>Una línea es peligrosa si envía un sitio de seguridad/banco/red social a una IP real (no a 0.0.0.0 ni a localhost).</summary>
+        public static bool HostsLineIsMalicious(string line)
+        {
+            var p = Regex.Split(line.Split('#')[0].Trim(), @"\s+");
+            if (p.Length < 2) return false;
+            string ip = p[0];
+            bool sink = ip == "0.0.0.0" || ip == "::" || ip == "::1" || ip.StartsWith("127.");
+            if (sink) return false;
+            for (int i = 1; i < p.Length; i++) if (HostsSecurityRx.IsMatch(p[i]) || HostsSensitiveRx.IsMatch(p[i])) return true;
+            return false;
+        }
         void NetConfig()
         {
             string hosts = Path.Combine(Environment.SystemDirectory, @"drivers\etc\hosts");
@@ -901,10 +981,18 @@ namespace Gutiti
                 lines = lines.Where(l => !Regex.IsMatch(l, @"^(127\.0\.0\.1|::1)\s+localhost\s*$", RegexOptions.IgnoreCase)).ToList();
                 if (lines.Count > 0)
                 {
-                    bool sec = lines.Any(l => Regex.IsMatch(l, @"microsoft|windowsupdate|defender|avast|kaspersky|eset|malwarebytes|norton|mcafee|bitdefender|virustotal|avg\.|google", RegexOptions.IgnoreCase));
-                    Add(sec ? Sev.Critico : Sev.Medio, "Red", "Archivo hosts modificado (" + lines.Count + " entradas)",
-                        (sec ? "¡Bloquea o redirige sitios de seguridad/actualización! " : "") + "El archivo hosts puede redirigir páginas a sitios falsos (T1565.001).\n" + string.Join("\n", lines.Take(15)),
-                        hosts, Fix.Hosts);
+                    var bad = lines.Where(HostsLineIsMalicious).ToList();
+                    var blockedSec = lines.Where(l => !HostsLineIsMalicious(l) && HostsSecurityRx.IsMatch(HostsName(l))).ToList();
+                    if (bad.Count > 0)
+                        Add(Sev.Critico, "Red", "Archivo hosts redirige sitios importantes (" + bad.Count + " línea(s))",
+                            "Estas líneas envían sitios de seguridad, bancos o redes sociales a otra dirección: técnica de páginas falsas (T1565.001).\n" + string.Join("\n", bad.Take(15)) +
+                            "\nLa solución desactiva SOLO esas líneas (las demás se conservan) y guarda una copia del archivo.", hosts, Fix.Hosts);
+                    else if (blockedSec.Count > 0)
+                        Add(Sev.Medio, "Red", "Archivo hosts bloquea sitios de seguridad o actualización (" + blockedSec.Count + ")",
+                            "Si usas una herramienta de privacidad que bloquea telemetría, puede ser intencional. Si no, el malware hace esto para impedir que el antivirus se actualice.\n" + string.Join("\n", blockedSec.Take(15)),
+                            hosts, Fix.Hosts);
+                    else
+                        Add(Sev.Info, "Red", "Archivo hosts con " + lines.Count + " entrada(s) personalizada(s)", "Ninguna redirige sitios de seguridad, bancos ni redes sociales.\n" + string.Join("\n", lines.Take(10)), hosts, Fix.None);
                 }
             }
             catch { }
@@ -965,19 +1053,34 @@ namespace Gutiti
                     {
                         if (k == null || (k.ValueCount == 0 && k.SubKeyCount == 0)) continue;
                         var sb = new StringBuilder();
-                        bool forced = false;
+                        bool forced = false, offStore = false;
                         foreach (var n in k.GetValueNames().Take(12)) sb.AppendLine("  " + n + " = " + Reg.Str(k.GetValue(n)));
                         foreach (var sub in k.GetSubKeyNames())
                             using (var sk = k.OpenSubKey(sub))
                             {
                                 if (sk == null) continue;
-                                if (sub.Equals("ExtensionInstallForcelist", StringComparison.OrdinalIgnoreCase) || sub.Equals("ExtensionSettings", StringComparison.OrdinalIgnoreCase)) forced = sk.ValueCount > 0 || forced;
+                                if (sub.Equals("ExtensionInstallForcelist", StringComparison.OrdinalIgnoreCase))
+                                    foreach (var vn in sk.GetValueNames())
+                                    {
+                                        forced = true;
+                                        string fv = (Reg.Str(sk.GetValue(vn)) ?? "").ToLowerInvariant();
+                                        int semi = fv.IndexOf(';');
+                                        if (semi > 0)
+                                        {
+                                            string upd = fv.Substring(semi + 1);
+                                            if (!upd.Contains("clients2.google.com") && !upd.Contains("edge.microsoft.com") && !upd.Contains("addons.mozilla.org")) offStore = true;
+                                        }
+                                    }
                                 foreach (var n in sk.GetValueNames().Take(8)) sb.AppendLine("  " + sub + "\\" + n + " = " + Reg.Str(sk.GetValue(n)));
                             }
                         string br = pk.Split('\\').Last();
-                        Add(forced ? Sev.Critico : Sev.Alto, "Navegador", "Políticas forzadas en " + br + (forced ? " (instala extensiones a la fuerza)" : ""),
-                            "Clave: " + Reg.Display(r[0], r[1], path) + "\nEn un PC de casa, 'Administrado por tu organización' casi siempre es adware/secuestrador (T1176 / T1484).\n" + sb,
-                            "", Fix.RegKey, r[0], r[1], path);
+                        var sevPol = offStore ? Sev.Critico : forced ? Sev.Medio : Sev.Bajo;
+                        var pf = Add(sevPol, "Navegador", "Políticas en " + br + (offStore ? " (instala extensiones desde FUERA de la tienda oficial)" : forced ? " (instala extensiones a la fuerza)" : ""),
+                            "Clave: " + Reg.Display(r[0], r[1], path) +
+                            (offStore ? "\nUna extensión instalada a la fuerza desde fuera de la tienda oficial es la marca típica de un secuestrador de navegador (T1176)."
+                                      : "\nLas empresas, colegios y controles parentales usan estas políticas. Si este PC es de casa y no configuraste nada, revisa la lista.") + "\n" + sb,
+                            "", offStore ? Fix.RegKey : Fix.Manual, r[0], r[1], path);
+                        if (!offStore) pf.Manual = "Si no reconoces estas políticas de " + br + ", revisa chrome://policy (o edge://policy) y quítalas desde la clave " + Reg.Display(r[0], r[1], path) + ".";
                     }
                 }
 
@@ -1179,7 +1282,7 @@ namespace Gutiti
                             bool recent = DateTime.TryParseExact(date, "yyyyMMdd", null, System.Globalization.DateTimeStyles.None, out d) && (DateTime.Now - d).TotalDays <= 45;
                             if (pup != null)
                                 Add(Sev.Alto, "Programa", name, "Software no deseado / adware conocido (" + pup + "). Editor: " + pub + (date.Length > 0 ? " · Instalado: " + date : "") + "\nSuele llegar escondido dentro de instaladores de música, video o 'cracks'.",
-                                    loc, unins.Length > 0 ? Fix.Uninstall : Fix.Manual, unins).Manual = "Desinstala '" + name + "' desde Configuración → Aplicaciones.";
+                                    loc, Fix.Uninstall, name).Manual = "Desinstala '" + name + "' desde Configuración → Aplicaciones.";
                             else if (recent)
                                 Add(Sev.Info, "Programa", "Instalado recientemente: " + name, "Fecha: " + d.ToString("dd/MM/yyyy") + " · Editor: " + (pub.Length > 0 ? pub : "(desconocido)") + "\nSi no reconoces este programa, podría ser lo que trajo el problema.", loc, Fix.None);
                         }
@@ -1223,7 +1326,7 @@ namespace Gutiti
                     var sig = Sig.Check(f);
                     if (sig.Signed && !script) continue;
                     Sev sev;
-                    if (script) sev = root && !temp ? Sev.Alto : Sev.Medio;
+                    if (script) sev = Sev.Medio;
                     else sev = temp ? Sev.Bajo : Sev.Alto;
                     if (hidden && sev < Sev.Critico) sev++;
                     string why = (script ? "Script " + ext : "Ejecutable SIN firma") + (root ? " suelto en la raíz de " : " dentro de ") + t.Key + (hidden ? " · OCULTO" : "")
@@ -1253,7 +1356,7 @@ namespace Gutiti
                     string url = Forensic.DownloadUrl(f);
                     var sig = PathUtil.ExecExt.Contains(ext) ? Sig.Check(f) : null;
                     bool dbl = Regex.IsMatch(Path.GetFileName(f), @"\.(mp3|mp4|pdf|doc|docx|jpg|png|txt)\.(exe|scr|com|bat|vbs|js|cmd|msi|lnk)$", RegexOptions.IgnoreCase);
-                    bool musicy = Regex.IsMatch(Path.GetFileName(f) + " " + (url ?? ""), @"mp3|music|musica|música|song|cancion|canción|spotify|youtube|yt|convert|downloader|crack|keygen|activator|kms|patch|free", RegexOptions.IgnoreCase);
+                    bool musicy = Regex.IsMatch(Path.GetFileName(f) + " " + (url ?? ""), @"\b(mp3|music|musica|música|song|cancion|canción|spotify|youtube|yt|ytmp3|converter|downloader|crack|cracked|keygen|activator|kms|kmspico|repack)\b", RegexOptions.IgnoreCase);
                     Sev sev = Sev.Info; string why = "Archivo descargado recientemente.";
                     if (dbl) { sev = Sev.Critico; why = "Doble extensión: se disfraza de música/documento pero es un programa (T1036.007)."; }
                     else if (sig != null && !sig.Signed && musicy) { sev = Sev.Alto; why = "Ejecutable SIN firma con nombre/origen típico de descargadores de música, cracks o activadores: candidato fuerte a ser el origen de la infección."; }
@@ -1284,7 +1387,7 @@ namespace Gutiti
                         if (++c > 4000) break;
                         string fn = Path.GetFileName(f);
                         if (extRx.IsMatch(fn)) encrypted++;
-                        if (rx.IsMatch(fn) && (fn.EndsWith(".txt") || fn.EndsWith(".html") || fn.EndsWith(".hta"))) notes.Add(f);
+                        if (rx.IsMatch(fn) && (fn.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) || fn.EndsWith(".html", StringComparison.OrdinalIgnoreCase) || fn.EndsWith(".hta", StringComparison.OrdinalIgnoreCase))) notes.Add(f);
                     }
                 }
                 if (encrypted >= 5 || notes.Count >= 2)
@@ -1318,7 +1421,7 @@ namespace Gutiti
                     if (File.Exists(ar))
                     {
                         string txt = ""; try { txt = File.ReadAllText(ar); } catch { }
-                        Add(Sev.Alto, "Unidad", "autorun.inf en " + root, "Archivo de autoejecución (técnica de gusanos USB, T1091).\n" + (txt.Length > 300 ? txt.Substring(0, 300) : txt), ar, Fix.File, ar);
+                        Add(removable ? Sev.Alto : Sev.Medio, "Unidad", "autorun.inf en " + root, "Archivo de autoejecución (técnica de gusanos USB, T1091).\n" + (txt.Length > 300 ? txt.Substring(0, 300) : txt), ar, Fix.File, ar);
                     }
                     if (!removable) continue;
                     bool shortcutVirus = false;
@@ -1367,9 +1470,8 @@ namespace Gutiti
                 var cats = g.Select(x => x.Category).Distinct().ToList();
                 foreach (var f in g)
                 {
-                    if (f.Severity < Sev.Critico) f.Severity++;
+                    if (f.Severity < Sev.Alto) f.Severity++;
                     f.Detail += "\n⛓ CORRELACIÓN: este mismo archivo aparece en " + cats.Count + " mecanismos (" + string.Join(", ", cats) + "): es una cadena de persistencia/reinfección.";
-                    f.Selected = f.Fixable && f.FixKind != Fix.Manual;
                 }
                 L("⛓ Cadena detectada: " + Path.GetFileName(g.Key) + " → " + string.Join(" + ", cats), LogKind.Bad);
             }

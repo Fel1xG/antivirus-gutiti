@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.Eventing.Reader;
 using System.IO;
 using System.Linq;
 using System.Management;
@@ -18,28 +19,158 @@ namespace Gutiti
     }
 
     /// <summary>
-    /// LIVE MONITORING — vigila los puntos donde una amenaza intenta volver mientras Gutiti está abierto:
-    /// procesos nuevos, servicios, tareas, claves Run, carpetas de inicio, Defender, Firewall y archivos en cuarentena que reaparecen.
+    /// Vigilancia en tiempo real (mientras Gutiti está abierto o en la bandeja).
+    /// · Por EVENTOS (instantáneo y casi sin CPU): inicio de procesos (Win32_ProcessStartTrace), detecciones y cambios
+    ///   de Microsoft Defender (registro Operational 1116/1117/5001/5007/5010/5012) y servicios nuevos (System 7045).
+    /// · Por COMPARACIÓN cada ~30 s: servicios, drivers, tareas, inicio, exclusiones, Firewall, WMI y hosts.
+    /// Gutiti AVISA; el bloqueo de archivos al abrirlos lo hace Microsoft Defender, que Gutiti mantiene encendido.
     /// </summary>
     class LiveMonitor
     {
         public event Action<Alert> OnAlert;
         Thread thread;
         volatile bool running;
+        volatile int generation; // cada Start() crea una generación nueva; un hilo viejo que sigue vivo se retira solo
         public bool Running { get { return running; } }
 
-        Dictionary<string, string> baseline;
-        HashSet<int> knownPids;
+        readonly List<IDisposable> watchers = new List<IDisposable>();
+        ManagementEventWatcher procWatcher;
+        volatile bool eventProcesses; // true = los procesos llegan por eventos y no hace falta sondear
 
         public void Start()
         {
             if (running) return;
             running = true;
-            thread = new Thread(Loop) { IsBackground = true, Name = "GutitiMonitor" };
+            int gen = ++generation;
+            StartEventWatchers();
+            thread = new Thread(() => Loop(gen)) { IsBackground = true, Name = "GutitiMonitor", Priority = ThreadPriority.BelowNormal };
             thread.Start();
         }
 
-        public void Stop() { running = false; }
+        public void Stop()
+        {
+            running = false; generation++;
+            StopEventWatchers();
+        }
+
+        // ───── Eventos de Windows ─────
+        void StartEventWatchers()
+        {
+            eventProcesses = false;
+            if (Safety.IsAdmin)
+            {
+                try
+                {
+                    procWatcher = new ManagementEventWatcher(new WqlEventQuery("SELECT ProcessID, ParentProcessID, ProcessName FROM Win32_ProcessStartTrace"));
+                    procWatcher.EventArrived += (s, e) =>
+                    {
+                        try
+                        {
+                            int pid = Convert.ToInt32(e.NewEvent["ProcessID"]), ppid = Convert.ToInt32(e.NewEvent["ParentProcessID"]);
+                            AssessNewProcess(pid, ppid);
+                        }
+                        catch { }
+                    };
+                    procWatcher.Start();
+                    eventProcesses = true;
+                }
+                catch { procWatcher = null; }
+            }
+            Watch("Microsoft-Windows-Windows Defender/Operational",
+                "*[System[(EventID=1116 or EventID=1117 or EventID=5001 or EventID=5007 or EventID=5010 or EventID=5012)]]", OnDefenderEvent);
+            Watch("System", "*[System[(EventID=7045)]]", OnServiceInstalled);
+        }
+
+        void Watch(string log, string xpath, Action<EventRecord> handler)
+        {
+            try
+            {
+                var w = new EventLogWatcher(new EventLogQuery(log, PathType.LogName, xpath));
+                w.EventRecordWritten += (s, e) => { if (e.EventRecord != null) using (e.EventRecord) { try { handler(e.EventRecord); } catch { } } };
+                w.Enabled = true;
+                lock (watchers) watchers.Add(w);
+            }
+            catch { }
+        }
+
+        void StopEventWatchers()
+        {
+            try { if (procWatcher != null) { procWatcher.Stop(); procWatcher.Dispose(); } } catch { }
+            procWatcher = null; eventProcesses = false;
+            lock (watchers)
+            {
+                foreach (var w in watchers) try { var ew = w as EventLogWatcher; if (ew != null) ew.Enabled = false; w.Dispose(); } catch { }
+                watchers.Clear();
+            }
+        }
+
+        static string Prop(EventRecord r, int i) { try { return r.Properties.Count > i ? Convert.ToString(r.Properties[i].Value) : ""; } catch { return ""; } }
+
+        /// <summary>Ruta del archivo en eventos 1116/1117 ("file:_C:\x.exe; containerfile:_…" → "C:\x.exe").</summary>
+        static string DefPath(EventRecord r)
+        {
+            string p = Prop(r, 21);
+            foreach (var part in p.Split(';'))
+            {
+                string t = part.Trim();
+                int i = t.IndexOf(":_");
+                if (i > 0 && t.StartsWith("file", StringComparison.OrdinalIgnoreCase)) return t.Substring(i + 2);
+            }
+            return "";
+        }
+
+        static string Describe(EventRecord r)
+        {
+            string d = null;
+            try { d = r.FormatDescription(); } catch { }
+            if (string.IsNullOrEmpty(d)) return "";
+            d = d.Replace("\r", "").Trim();
+            return d.Length > 400 ? d.Substring(0, 400) + "…" : d;
+        }
+
+        void OnDefenderEvent(EventRecord r)
+        {
+            switch (r.Id)
+            {
+                case 1116: Raise(Sev.Critico, "Amenaza detectada", "Microsoft Defender detectó una amenaza: " + Prop(r, 7) + (DefPath(r).Length > 0 ? " en " + DefPath(r) : "") + ".", DefPath(r)); break;
+                case 1117: Raise(Sev.Alto, "Amenaza bloqueada", "Microsoft Defender actuó contra " + Prop(r, 7) + (DefPath(r).Length > 0 ? " en " + DefPath(r) : "") + ".", DefPath(r)); break;
+                case 5001: Raise(Sev.Critico, "Defensa desactivada", "La protección en tiempo real de Microsoft Defender se APAGÓ. Si no fuiste tú, actívala en Gutiti → Protección.", ""); break;
+                case 5010: Raise(Sev.Alto, "Defensa desactivada", "Se desactivó el análisis de spyware y software no deseado de Defender.", ""); break;
+                case 5012: Raise(Sev.Alto, "Defensa desactivada", "Se desactivó el análisis antivirus de Defender.", ""); break;
+                case 5007:
+                    string d = Describe(r);
+                    if (d.IndexOf("Exclusions", StringComparison.OrdinalIgnoreCase) >= 0 || d.IndexOf("Exclusion", StringComparison.OrdinalIgnoreCase) >= 0)
+                        Raise(Sev.Critico, "Cambio en Defender", "Se agregó o cambió una EXCLUSIÓN de Defender (el malware lo hace para esconderse).\n" + d, "");
+                    else if (d.IndexOf("Disable", StringComparison.OrdinalIgnoreCase) >= 0)
+                        Raise(Sev.Alto, "Cambio en Defender", "Se cambió la configuración de Defender.\n" + d, "");
+                    break;
+            }
+        }
+
+        void OnServiceInstalled(EventRecord r)
+        {
+            string name = Prop(r, 0), image = Prop(r, 1);
+            var a = PathUtil.Assess(image);
+            Sev sev = a.Sev < Sev.Medio ? Sev.Medio : a.Sev;
+            Raise(sev, "Servicio nuevo", "Se instaló el servicio '" + name + "': " + image + " → " + a.Reason, a.File);
+        }
+
+        void AssessNewProcess(int pid, int ppid)
+        {
+            Hunter.ProcInfo p = null, parent = null;
+            using (var s = new ManagementObjectSearcher("SELECT ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine FROM Win32_Process WHERE ProcessId=" + pid + " OR ProcessId=" + ppid))
+                foreach (ManagementObject o in s.Get())
+                {
+                    var pi = new Hunter.ProcInfo { Pid = Convert.ToInt32(o["ProcessId"]), Ppid = Convert.ToInt32(o["ParentProcessId"]), Name = Convert.ToString(o["Name"]), Path = Convert.ToString(o["ExecutablePath"]), Cmd = Convert.ToString(o["CommandLine"]) };
+                    if (pi.Pid == pid) p = pi; else parent = pi;
+                }
+            if (p == null || string.IsNullOrEmpty(p.Path)) return;
+            var a = PathUtil.Lol.Contains(p.Name) ? PathUtil.Assess(string.IsNullOrEmpty(p.Cmd) ? p.Path : p.Cmd) : PathUtil.Assess("\"" + p.Path + "\"");
+            if (a.Sev < Sev.Medio) return;
+            Raise(a.Sev, "Proceso nuevo", p.Name + " (PID " + pid + ")" + (parent != null ? " iniciado por " + parent.Name : "") + " — " + a.Reason, p.Path);
+        }
+
+        bool Alive(int gen) { return running && gen == generation; }
 
         void Raise(Sev s, string kind, string text, string path)
         {
@@ -48,35 +179,66 @@ namespace Gutiti
             if (h != null) h(a);
         }
 
-        void Loop()
+        void Loop(int gen)
         {
+            Dictionary<string, string> baseline;
+            HashSet<int> knownPids;
+            var reinfected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            DateTime boot = LastBoot();
             try
             {
                 baseline = Capture();
-                knownPids = new HashSet<int>(Process.GetProcesses().Select(p => p.Id));
+                knownPids = Pids();
                 Raise(Sev.Info, "Monitor", "Línea base registrada: " + baseline.Count + " puntos críticos vigilados.", "");
             }
-            catch (Exception ex) { Raise(Sev.Medio, "Monitor", "No se pudo crear la línea base: " + ex.Message, ""); running = false; return; }
-            int tick = 0;
-            while (running)
+            catch (Exception ex) { Raise(Sev.Medio, "Monitor", "No se pudo crear la línea base: " + ex.Message, ""); if (gen == generation) running = false; return; }
+            int tick = 0, failures = 0;
+            bool warned = false;
+            while (Alive(gen))
             {
-                try { WatchProcesses(); } catch { }
-                if (tick % 5 == 0)
+                bool ok = true;
+                if (!eventProcesses) { try { WatchProcesses(ref knownPids); } catch { ok = false; } }
+                if (tick % 15 == 0 && Alive(gen)) // ~30 s: la comparación completa es la parte costosa
                 {
-                    try { Diff(); } catch { }
-                    try { Reinfection(); } catch { }
+                    try { Diff(ref baseline); } catch { ok = false; }
+                    try { Reinfection(boot, reinfected); } catch { ok = false; }
                 }
+                failures = ok ? 0 : failures + 1;
+                if (failures >= 5 && !warned)
+                {
+                    warned = true;
+                    Raise(Sev.Medio, "Monitor", "La vigilancia tiene problemas para leer el sistema (WMI no responde). Algunas revisiones pueden estar fallando; reinicia Gutiti si persiste.", "");
+                }
+                if (failures == 0) warned = false;
                 tick++;
-                for (int i = 0; i < 20 && running; i++) Thread.Sleep(100);
+                for (int i = 0; i < 20 && Alive(gen); i++) Thread.Sleep(100);
             }
-            Raise(Sev.Info, "Monitor", "Monitoreo detenido.", "");
+            if (gen == generation || !running) Raise(Sev.Info, "Monitor", "Monitoreo detenido.", "");
         }
 
-        void WatchProcesses()
+        static HashSet<int> Pids()
         {
-            var now = Process.GetProcesses();
-            var nowIds = new HashSet<int>(now.Select(p => p.Id));
-            var fresh = nowIds.Where(id => !knownPids.Contains(id)).ToList();
+            var set = new HashSet<int>();
+            foreach (var p in Process.GetProcesses()) { set.Add(p.Id); p.Dispose(); }
+            return set;
+        }
+
+        static DateTime LastBoot()
+        {
+            try
+            {
+                using (var s = new ManagementObjectSearcher("SELECT LastBootUpTime FROM Win32_OperatingSystem"))
+                    foreach (ManagementObject o in s.Get()) return ManagementDateTimeConverter.ToDateTime(Convert.ToString(o["LastBootUpTime"]));
+            }
+            catch { }
+            return DateTime.Now;
+        }
+
+        void WatchProcesses(ref HashSet<int> knownPids)
+        {
+            var nowIds = Pids();
+            var known = knownPids;
+            var fresh = nowIds.Where(id => !known.Contains(id)).ToList();
             knownPids = nowIds;
             if (fresh.Count == 0) return;
             var snap = Hunter.Snapshot();
@@ -150,7 +312,7 @@ namespace Gutiti
             return d;
         }
 
-        void Diff()
+        void Diff(ref Dictionary<string, string> baseline)
         {
             var now = Capture();
             foreach (var kv in now)
@@ -183,16 +345,22 @@ namespace Gutiti
             baseline = now;
         }
 
-        void Reinfection()
+        void Reinfection(DateTime boot, HashSet<string> alreadyRaised)
         {
-            foreach (var e in Quarantine.Entries().Where(x => x.Kind == "ARCHIVO" || x.Kind == "BORRADO-AL-REINICIAR").GroupBy(x => x.Original).Select(g => g.Last()))
+            var all = Quarantine.Entries(); // se lee UNA vez por ciclo
+            var restored = new HashSet<string>(all.Where(x => x.Kind == "RESTAURADO").Select(x => x.Original), StringComparer.OrdinalIgnoreCase);
+            foreach (var e in all.Where(x => x.Kind == "ARCHIVO" || x.Kind == "BORRADO-AL-REINICIAR").GroupBy(x => x.Original, StringComparer.OrdinalIgnoreCase).Select(g => g.Last()))
             {
-                if (e.Original.Contains("(")) continue;
-                bool restored = Quarantine.Entries().Any(x => x.Kind == "RESTAURADO" && x.Original == e.Original);
-                if (restored) continue;
+                if (restored.Contains(e.Original) || alreadyRaised.Contains(e.Original)) continue;
+                if (e.Kind == "BORRADO-AL-REINICIAR")
+                {
+                    // Sigue existiendo hasta el próximo reinicio: eso es normal, no una reinfección.
+                    DateTime t; if (!DateTime.TryParse(e.Time, out t) || t > boot) continue;
+                }
                 if (File.Exists(e.Original))
                 {
-                    Raise(Sev.Critico, "REINFECCIÓN", "¡Un archivo neutralizado volvió a aparecer! " + e.Original + " — algo lo está reinstalando (revisa tareas, servicios, USB y extensiones).", e.Original);
+                    alreadyRaised.Add(e.Original); // avisar una vez, no cada 10 segundos
+                    Raise(Sev.Critico, "REINFECCIÓN", "Un archivo que Gutiti aisló volvió a aparecer: " + e.Original + " — algo lo está reinstalando (revisa tareas, servicios, USB y extensiones).", e.Original);
                 }
             }
         }

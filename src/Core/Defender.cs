@@ -178,7 +178,7 @@ namespace Gutiti
         public class Threat
         {
             public long Id; public string Name = ""; public int Severity; public bool Active; public bool Executed;
-            public List<string> Resources = new List<string>(); public int Detections; public DateTime Last;
+            public List<string> Resources = new List<string>(); public int Detections; public DateTime Last, First = DateTime.MaxValue;
         }
 
         public static List<Threat> Threats()
@@ -216,6 +216,7 @@ namespace Gutiti
                         {
                             var d = ManagementDateTimeConverter.ToDateTime(Convert.ToString(mo["InitialDetectionTime"]));
                             if (d > t.Last) t.Last = d;
+                            if (d < t.First) t.First = d;
                         }
                         catch { }
                         var res = mo["Resources"] as string[];

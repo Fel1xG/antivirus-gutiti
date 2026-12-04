@@ -326,7 +326,7 @@ namespace Gutiti
             {
                 var outp = new List<string>();
                 Shell.Run(YaraExe, "-w \"" + rule + "\" \"" + path + "\"", l => { lock (outp) outp.Add(l); }, 60000, Encoding.UTF8);
-                foreach (var l in outp) if (!l.StartsWith("error") && l.Trim().Length > 0) { hits++; r.Report.AppendLine("  ✖ " + l.Split(' ')[0] + "  (" + System.IO.Path.GetFileName(rule) + ")"); }
+                foreach (var l in outp) if (l.Trim().Length > 0 && !l.StartsWith("error") && !l.Contains(": error") && !l.Contains(": warning")) { hits++; r.Report.AppendLine("  ✖ " + l.Split(' ')[0] + "  (" + System.IO.Path.GetFileName(rule) + ")"); }
             }
             if (hits > 0) Ev(r, 25 + Math.Min(hits, 5) * 10, hits + " regla(s) YARA coinciden");
             else r.Report.AppendLine("  Ninguna regla coincide.");
@@ -338,7 +338,8 @@ namespace Gutiti
         /// <summary>Prepara un Windows Sandbox SIN red, carpeta de solo lectura y sin portapapeles: un PC desechable.</summary>
         public static string LaunchSandbox(string path, string sha)
         {
-            string dir = System.IO.Path.Combine(Quarantine.Root, "laboratorio", sha.Substring(0, 16));
+            // Fuera de la cuarentena protegida: Windows Sandbox se ejecuta con tu usuario y necesita leer esta carpeta.
+            string dir = System.IO.Path.Combine(PathUtil.ProgramData, @"Gutiti\Laboratorio", sha.Substring(0, 16));
             Directory.CreateDirectory(dir);
             string copy = System.IO.Path.Combine(dir, System.IO.Path.GetFileName(path) + ".muestra");
             File.Copy(path, copy, true);

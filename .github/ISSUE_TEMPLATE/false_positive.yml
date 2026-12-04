@@ -1,0 +1,34 @@
+name: False positive
+description: Gutiti flagged something that is safe
+title: "[False positive] "
+labels: ["false positive"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks! False-positive reports make Gutiti better for everyone. Please remove any personal information (user names, file paths you don't want to share).
+  - type: input
+    id: item
+    attributes:
+      label: What was flagged
+      description: The "Elemento" column, e.g. `tool.exe (PID 1234)` or a task name.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Gutiti's explanation
+      description: Paste the text from "Ver detalles" (double-click the item).
+    validations:
+      required: true
+  - type: textarea
+    id: safe
+    attributes:
+      label: Why it is safe
+      description: Which program it belongs to, publisher, where you got it.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Gutiti version and Windows version
+      placeholder: Gutiti 3.0.0 · Windows 11 24H2
