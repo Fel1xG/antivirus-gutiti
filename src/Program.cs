@@ -9,9 +9,9 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyProduct("Antivirus Gutiti")]
 [assembly: System.Reflection.AssemblyCompany("Fel1xG")]
 [assembly: System.Reflection.AssemblyCopyright("© 2026 Fel1xG · Creado y desarrollado por Fel1xG · MIT License")]
-[assembly: System.Reflection.AssemblyVersion("3.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.0.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.0.1.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("3.0.1")]
 
 namespace Gutiti
 {

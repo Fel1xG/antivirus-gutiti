@@ -34,7 +34,7 @@ No subscriptions, no "premium" tier, no ads, no telemetry, no locked features. E
 ### What Gutiti is not (honest limits)
 
 - **It does not replace Microsoft Defender.** Windows only lets antivirus products signed by Microsoft (members of the *Microsoft Virus Initiative*) register as the system's primary antivirus or use a kernel driver for on-access blocking. Gutiti deliberately works *with* Defender and never turns it off.
-- **Real-time protection works like this:** Defender blocks files on access. Gutiti adds event-driven alerts (new processes, new services, Defender detections or settings changes) and checks the most important persistence points about every 30 seconds. It is not a kernel-level blocker.
+- **Real-time protection works like this:** Defender blocks files on access. Gutiti adds event-driven alerts (new processes, new services, Defender detections or settings changes), reviews newly installed programs within about 10 seconds, and checks the most important persistence points about every 30 seconds. It is not a kernel-level blocker.
 - **Its own detections are heuristics**, built from behaviour and technical evidence. They are not a signature database. False positives are possible, which is why Gutiti never deletes anything on its own and every change can be undone.
 
 ---
@@ -47,7 +47,8 @@ No subscriptions, no "premium" tier, no ads, no telemetry, no locked features. E
 | **Full scan** | A full Microsoft Defender disk scan, plus all removable drives, plus the Hunter Engine. |
 | **Folder / USB scan** | Scan any folder or pendrive with Defender. |
 | **Boot-time scan** | Schedules Microsoft Defender Offline to scan before Windows starts, for rootkits and hard-to-remove infections. |
-| **Real-time monitoring** | Alerts the instant something installs a service, turns off a defence, changes Defender settings, or a removed threat comes back. |
+| **Real-time monitoring** | Alerts the instant something installs a service, turns off a defence, changes Defender settings, or a removed threat comes back. Console windows opened by trusted, signed apps (developer tools, installers) are recognised so you aren't flooded with false alarms. |
+| **New program check** | When you install a program, Gutiti notices it within seconds, has Microsoft Defender scan its folder in the background, and notifies you of the result. |
 | **Scheduled scans** | Daily or weekly at a fixed hour. If the PC was off, the scan runs as soon as possible afterwards. |
 | **Safe fixing** | A Windows restore point is created first. Files go to a protected quarantine, and registry keys, tasks and services are backed up before any change. Everything can be restored with one click. After fixing, Gutiti re-checks that nothing is still active. |
 | **Windows hardening** | Turns on Defender's real-time, behaviour, script and PUA protection, the firewall on all networks, the vulnerable driver blocklist, UAC and Windows Update. It never turns anything off. |

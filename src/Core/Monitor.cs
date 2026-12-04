@@ -8,6 +8,7 @@ using System.Management;
 using System.Net;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32;
 
 namespace Gutiti
 {
@@ -23,6 +24,7 @@ namespace Gutiti
     /// · Por EVENTOS (instantáneo y casi sin CPU): inicio de procesos (Win32_ProcessStartTrace), detecciones y cambios
     ///   de Microsoft Defender (registro Operational 1116/1117/5001/5007/5010/5012) y servicios nuevos (System 7045).
     /// · Por COMPARACIÓN cada ~30 s: servicios, drivers, tareas, inicio, exclusiones, Firewall, WMI y hosts.
+    /// · Programas nuevos (cada ~10 s): cuando se instala algo, Gutiti avisa y Microsoft Defender revisa su carpeta.
     /// Gutiti AVISA; el bloqueo de archivos al abrirlos lo hace Microsoft Defender, que Gutiti mantiene encendido.
     /// </summary>
     class LiveMonitor
@@ -165,9 +167,52 @@ namespace Gutiti
                     if (pi.Pid == pid) p = pi; else parent = pi;
                 }
             if (p == null || string.IsNullOrEmpty(p.Path)) return;
-            var a = PathUtil.Lol.Contains(p.Name) ? PathUtil.Assess(string.IsNullOrEmpty(p.Cmd) ? p.Path : p.Cmd) : PathUtil.Assess("\"" + p.Path + "\"");
+            ReportProcess(p, parent, QueryProc);
+        }
+
+        /// <summary>
+        /// Decide si un proceso nuevo merece una alerta en tiempo real. Las alertas interrumpen, así que aquí se es más
+        /// estricto que en la revisión manual (que sigue listando todo):
+        /// · Consolas abiertas por un programa firmado por un fabricante conocido (herramientas de desarrollo,
+        ///   instaladores, automatización) bajan dos niveles: siguen en la lista, pero sin notificación.
+        /// · Programas sin firma instalados en carpetas protegidas (Archivos de programa) no alertan: solo los que
+        ///   corren desde carpetas donde cualquier programa puede escribir (Descargas, Temp, AppData).
+        /// </summary>
+        void ReportProcess(Hunter.ProcInfo p, Hunter.ProcInfo parent, Func<int, Hunter.ProcInfo> lookup)
+        {
+            bool lol = PathUtil.Lol.Contains(p.Name);
+            var a = lol ? PathUtil.Assess(string.IsNullOrEmpty(p.Cmd) ? p.Path : p.Cmd) : PathUtil.Assess("\"" + p.Path + "\"");
+            if (Defs.Get("miner").Any(mk => p.Name.ToLowerInvariant().Contains(mk) || (p.Cmd ?? "").ToLowerInvariant().Contains(mk)))
+            { a.Sev = Sev.Critico; a.Reason = "Criptominero (usa este PC para minar criptomonedas) · " + a.Reason; }
             if (a.Sev < Sev.Medio) return;
-            Raise(a.Sev, "Proceso nuevo", p.Name + " (PID " + pid + ")" + (parent != null ? " iniciado por " + parent.Name : "") + " — " + a.Reason, p.Path);
+            if (!lol && a.Sev < Sev.Alto && !PathUtil.IsUserWritable(p.Path)) return;
+            string note = "";
+            var origin = parent; int hops = 0;
+            while (origin != null && Hunter.IsShell(origin.Name) && hops++ < 6) origin = lookup(origin.Ppid);
+            if (origin != null && origin != p && !string.IsNullOrEmpty(origin.Path) && !Hunter.IsRiskyLauncher(origin.Name) && (lol || Hunter.IsShell(parent != null ? parent.Name : "")))
+            {
+                var sig = Sig.Check(origin.Path);
+                if (sig.Signed && !sig.Microsoft)
+                {
+                    a.Sev = a.Sev == Sev.Critico ? Sev.Medio : Sev.Bajo;
+                    note = " · lo inició " + origin.Name + ", firmado por " + sig.Signer + " (uso habitual de herramientas de desarrollo o automatización)";
+                }
+            }
+            if (a.Sev < Sev.Medio) return;
+            Raise(a.Sev, "Proceso nuevo", p.Name + " (PID " + p.Pid + ")" + (parent != null ? " iniciado por " + parent.Name : "") + " — " + a.Reason + note, p.Path);
+        }
+
+        static Hunter.ProcInfo QueryProc(int pid)
+        {
+            if (pid <= 4) return null;
+            try
+            {
+                using (var s = new ManagementObjectSearcher("SELECT ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine FROM Win32_Process WHERE ProcessId=" + pid))
+                    foreach (ManagementObject o in s.Get())
+                        return new Hunter.ProcInfo { Pid = pid, Ppid = Convert.ToInt32(o["ParentProcessId"]), Name = Convert.ToString(o["Name"]), Path = Convert.ToString(o["ExecutablePath"]), Cmd = Convert.ToString(o["CommandLine"]) };
+            }
+            catch { }
+            return null;
         }
 
         bool Alive(int gen) { return running && gen == generation; }
@@ -183,12 +228,14 @@ namespace Gutiti
         {
             Dictionary<string, string> baseline;
             HashSet<int> knownPids;
+            Dictionary<string, string[]> programs;
             var reinfected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             DateTime boot = LastBoot();
             try
             {
                 baseline = Capture();
                 knownPids = Pids();
+                programs = InstalledPrograms();
                 Raise(Sev.Info, "Monitor", "Línea base registrada: " + baseline.Count + " puntos críticos vigilados.", "");
             }
             catch (Exception ex) { Raise(Sev.Medio, "Monitor", "No se pudo crear la línea base: " + ex.Message, ""); if (gen == generation) running = false; return; }
@@ -198,6 +245,7 @@ namespace Gutiti
             {
                 bool ok = true;
                 if (!eventProcesses) { try { WatchProcesses(ref knownPids); } catch { ok = false; } }
+                if (tick % 5 == 0 && Alive(gen)) { try { CheckInstalls(ref programs, gen); } catch { ok = false; } } // ~10 s
                 if (tick % 15 == 0 && Alive(gen)) // ~30 s: la comparación completa es la parte costosa
                 {
                     try { Diff(ref baseline); } catch { ok = false; }
@@ -214,6 +262,142 @@ namespace Gutiti
                 for (int i = 0; i < 20 && Alive(gen); i++) Thread.Sleep(100);
             }
             if (gen == generation || !running) Raise(Sev.Info, "Monitor", "Monitoreo detenido.", "");
+        }
+
+        // ───── Programas instalados ─────
+        // Se lee la misma lista que muestra Configuración → Aplicaciones. Leerla cuesta pocos milisegundos.
+        static readonly object scanLock = new object();
+        const string UninstallPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+
+        static Dictionary<string, string[]> InstalledPrograms()
+        {
+            var d = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+            var roots = new[] { Tuple.Create(RegistryHive.LocalMachine, RegistryView.Registry64), Tuple.Create(RegistryHive.LocalMachine, RegistryView.Registry32), Tuple.Create(RegistryHive.CurrentUser, RegistryView.Default) };
+            foreach (var r in roots)
+            {
+                try
+                {
+                    using (var b = RegistryKey.OpenBaseKey(r.Item1, r.Item2))
+                    using (var u = b.OpenSubKey(UninstallPath))
+                    {
+                        if (u == null) continue;
+                        foreach (var n in u.GetSubKeyNames())
+                        {
+                            try
+                            {
+                                using (var k = u.OpenSubKey(n))
+                                {
+                                    if (k == null) continue;
+                                    string name = k.GetValue("DisplayName") as string;
+                                    if (string.IsNullOrEmpty(name)) continue;
+                                    object sc = k.GetValue("SystemComponent");
+                                    if (sc is int && (int)sc == 1) continue; // componentes internos de Windows u otros programas
+                                    d[r.Item1 + "|" + r.Item2 + "|" + n] = new[] { name.Trim(), (k.GetValue("Publisher") as string ?? "").Trim(), InstallFolder(k) };
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                catch { }
+            }
+            return d;
+        }
+
+        static string InstallFolder(RegistryKey k)
+        {
+            string loc = Environment.ExpandEnvironmentVariables((k.GetValue("InstallLocation") as string ?? "").Trim().Trim('"'));
+            if (loc.Length > 3 && Directory.Exists(loc)) return SafeFolder(loc);
+            foreach (var v in new[] { "DisplayIcon", "UninstallString" })
+            {
+                string exe = ExeFrom(k.GetValue(v) as string ?? "");
+                if (exe != null) return SafeFolder(Path.GetDirectoryName(exe));
+            }
+            return "";
+        }
+
+        static string ExeFrom(string s)
+        {
+            s = s.Trim();
+            if (s.Length == 0) return null;
+            if (s.StartsWith("\"")) { int e = s.IndexOf('"', 1); if (e > 1) s = s.Substring(1, e - 1); }
+            else
+            {
+                int i = s.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+                if (i > 0) s = s.Substring(0, i + 4);
+                else { int c = s.IndexOf(','); if (c > 0) s = s.Substring(0, c); }
+            }
+            s = Environment.ExpandEnvironmentVariables(s);
+            try { return Path.IsPathRooted(s) && File.Exists(s) ? s : null; } catch { return null; }
+        }
+
+        /// <summary>Nunca se revisa una carpeta "general" (raíz del disco, Windows, Archivos de programa, perfiles): solo la del programa.</summary>
+        static string SafeFolder(string dir)
+        {
+            try
+            {
+                dir = Path.GetFullPath(dir).TrimEnd('\\');
+                var blocked = new[] {
+                    Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), Path.Combine(Path.GetPathRoot(dir), "Users") };
+                if (dir.Length <= 3) return "";
+                foreach (var b in blocked) if (!string.IsNullOrEmpty(b) && string.Equals(dir, b.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return "";
+                string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+                if (dir.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase)) return ""; // MSI y componentes de Windows
+                return dir;
+            }
+            catch { return ""; }
+        }
+
+        void CheckInstalls(ref Dictionary<string, string[]> known, int gen)
+        {
+            var now = InstalledPrograms();
+            int shown = 0;
+            foreach (var kv in now)
+            {
+                if (known.ContainsKey(kv.Key)) continue;
+                string name = kv.Value[0], pub = kv.Value[1], folder = kv.Value[2];
+                if (name.Equals(AppInfo.Name, StringComparison.OrdinalIgnoreCase)) continue;
+                if (++shown > 5) break; // una instalación grande puede registrar varios componentes: no se llena de avisos
+                Raise(Sev.Info, "Programa instalado", "Se instaló \"" + name + "\"" + (pub.Length > 0 ? " (de " + pub + ")" : "") + ". " +
+                    (folder.Length > 0 ? "Microsoft Defender está revisando su carpeta: " + folder : "No se encontró su carpeta para revisarla; Defender lo revisa igual cada vez que se abre."), folder);
+                if (folder.Length > 0) ReviewInstalled(name, folder, gen);
+            }
+            known = now;
+        }
+
+        /// <summary>Revisa la carpeta del programa recién instalado con Microsoft Defender, en segundo plano y con baja prioridad.</summary>
+        void ReviewInstalled(string name, string folder, int gen)
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                lock (scanLock) // una revisión a la vez para no cargar el PC
+                {
+                    if (!Alive(gen)) return;
+                    int rc = DefenderScanFolder(folder, 20 * 60 * 1000);
+                    if (rc == 0) Raise(Sev.Info, "Programa revisado", "\"" + name + "\": Microsoft Defender no encontró amenazas.", folder);
+                    else if (rc == 2) Raise(Sev.Critico, "Amenaza detectada", "Microsoft Defender encontró una amenaza en el programa recién instalado \"" + name + "\" y aplicó su acción de limpieza. Si no lo instalaste tú a propósito, desinstálalo y haz una revisión rápida.", folder);
+                    else Raise(Sev.Info, "Programa revisado", "No se pudo terminar la revisión de \"" + name + "\" (código " + rc + "). Defender lo sigue revisando cada vez que se abre.", folder);
+                }
+            });
+        }
+
+        static int DefenderScanFolder(string folder, int timeoutMs)
+        {
+            string mp = Defender.MpCmdRun();
+            if (mp == null) return -1;
+            var psi = new ProcessStartInfo(mp, "-Scan -ScanType 3 -File \"" + folder.TrimEnd('\\') + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            using (var p = Process.Start(psi))
+            {
+                try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+                p.OutputDataReceived += (s, e) => { };
+                p.ErrorDataReceived += (s, e) => { };
+                p.BeginOutputReadLine(); p.BeginErrorReadLine();
+                if (!p.WaitForExit(timeoutMs)) { try { p.Kill(); } catch { } return -2; }
+                return p.ExitCode;
+            }
         }
 
         static HashSet<int> Pids()
@@ -246,10 +430,8 @@ namespace Gutiti
             {
                 Hunter.ProcInfo p;
                 if (!snap.TryGetValue(pid, out p) || string.IsNullOrEmpty(p.Path)) continue;
-                var a = PathUtil.Lol.Contains(p.Name) ? PathUtil.Assess(string.IsNullOrEmpty(p.Cmd) ? p.Path : p.Cmd) : PathUtil.Assess("\"" + p.Path + "\"");
-                if (a.Sev < Sev.Medio) continue;
                 Hunter.ProcInfo parent; snap.TryGetValue(p.Ppid, out parent);
-                Raise(a.Sev, "Proceso nuevo", p.Name + " (PID " + pid + ")" + (parent != null ? " iniciado por " + parent.Name : "") + " — " + a.Reason, p.Path);
+                ReportProcess(p, parent, id => { Hunter.ProcInfo x; return snap.TryGetValue(id, out x) ? x : null; });
             }
         }
 

@@ -1031,7 +1031,10 @@ namespace Gutiti
             if (currentView != "protect" && a.Severity >= Sev.Medio) { unseenAlerts++; UpdateBadges(); }
             if (a.Severity >= Sev.Alto) History.Add(new HistoryEntry { Kind = "Alerta", Result = a.Kind + ": " + (a.Text.Length > 160 ? a.Text.Substring(0, 160) + "…" : a.Text), Dangerous = a.Severity >= Sev.Critico ? 1 : 0 });
             if (a.Kind.IndexOf("Defender", StringComparison.OrdinalIgnoreCase) >= 0 || a.Kind.IndexOf("Amenaza", StringComparison.OrdinalIgnoreCase) >= 0) RefreshDefender();
-            Notify("Gutiti · " + a.Kind, a.Text, a.Severity, "protect", false);
+            // Al instalar un programa siempre se avisa el resultado de la revisión (salvo con notificaciones apagadas).
+            bool installNotice = a.Kind == "Programa revisado" || (a.Kind == "Programa instalado" && a.Path.Length == 0);
+            if (installNotice) History.Add(new HistoryEntry { Kind = "Programa nuevo", Result = a.Text });
+            Notify("Gutiti · " + a.Kind, a.Text, a.Severity, "protect", installNotice && cfg.Notify != NotifyLevel.None);
         }
 
         // ═════════════════════ Revisiones ═════════════════════

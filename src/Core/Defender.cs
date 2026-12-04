@@ -115,7 +115,7 @@ namespace Gutiti
             }
             int rc = Shell.Run(mp, args, l => log("   " + l, LogKind.Dim), 0, Shell.Oem);
             if (rc == 0) log("Defender: sin amenazas en este escaneo.", LogKind.Ok);
-            else if (rc == 2) log("Defender ENCONTRÓ amenazas y aplicó su acción de limpieza. Revisa THREAT INTELLIGENCE.", LogKind.Bad);
+            else if (rc == 2) log("Defender ENCONTRÓ amenazas y aplicó su acción de limpieza. Lo verás en Protección → Alertas recientes.", LogKind.Bad);
             else if (rc == -999 || Shell.CancelRequested) log("Escaneo detenido.", LogKind.Warn);
             else log("Defender terminó con código " + rc + ".", LogKind.Warn);
             return rc;

@@ -11,7 +11,7 @@ namespace Gutiti
     static class AppInfo
     {
         public const string Name = "Antivirus Gutiti";
-        public const string Version = "3.0.0";
+        public const string Version = "3.0.1";
         public const string Author = "Fel1xG";
         public const string Repo = "https://github.com/Fel1xG/antivirus-gutiti";
         public const string ExeName = "AntivirusGutiti.exe";
