@@ -11,7 +11,7 @@ namespace Gutiti
     static class AppInfo
     {
         public const string Name = "Antivirus Gutiti";
-        public const string Version = "3.0.1";
+        public const string Version = "3.0.2";
         public const string Author = "Fel1xG";
         public const string Repo = "https://github.com/Fel1xG/antivirus-gutiti";
         public const string ExeName = "AntivirusGutiti.exe";
@@ -54,7 +54,13 @@ namespace Gutiti
             string from = Path.GetDirectoryName(CurrentExe);
             if (!IsInstalled)
             {
-                File.Copy(CurrentExe, InstalledExe, true);
+                // La versión anterior puede estar terminando de cerrarse: se reintenta unos segundos si el archivo sigue en uso.
+                for (int i = 0; ; i++)
+                {
+                    try { File.Copy(CurrentExe, InstalledExe, true); break; }
+                    catch (IOException) { if (i >= 20) throw; System.Threading.Thread.Sleep(500); }
+                    catch (UnauthorizedAccessException) { if (i >= 20) throw; System.Threading.Thread.Sleep(500); }
+                }
                 string defsFrom = Path.Combine(from, "definitions"), defsTo = Path.Combine(InstallDir, "definitions");
                 if (Directory.Exists(defsFrom))
                 {

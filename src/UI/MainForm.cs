@@ -91,9 +91,15 @@ namespace Gutiti
         }
 
         // ═════════════════════ Ventana sin bordes ═════════════════════
+        bool allowShow; // con --tray la ventana queda oculta hasta que la persona la abre desde la bandeja
+
         protected override void SetVisibleCore(bool value)
         {
-            if (startHidden && !IsHandleCreated) { CreateHandle(); value = false; }
+            if (startHidden && !allowShow)
+            {
+                if (!IsHandleCreated) CreateHandle();
+                value = false;
+            }
             base.SetVisibleCore(value);
         }
 
@@ -951,6 +957,7 @@ namespace Gutiti
 
         void ShowFromTray(string view)
         {
+            allowShow = true;
             ShowInTaskbar = true;
             Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;

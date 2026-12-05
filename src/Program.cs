@@ -9,9 +9,9 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyProduct("Antivirus Gutiti")]
 [assembly: System.Reflection.AssemblyCompany("Fel1xG")]
 [assembly: System.Reflection.AssemblyCopyright("© 2026 Fel1xG · Creado y desarrollado por Fel1xG · MIT License")]
-[assembly: System.Reflection.AssemblyVersion("3.0.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.0.1.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("3.0.1")]
+[assembly: System.Reflection.AssemblyVersion("3.0.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.0.2.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("3.0.2")]
 
 namespace Gutiti
 {
@@ -36,6 +36,13 @@ namespace Gutiti
             {
                 // Recién instalado: la copia anterior puede estar terminando; se espera un momento.
                 if (!created && afterInstall) created = WaitMutex(mutex, 8000);
+                // Esta copia es una versión MÁS NUEVA que la instalada (que está abierta en la bandeja): se le pide
+                // cerrarse para poder ofrecer la actualización. Si es la misma versión o más vieja, solo se muestra la abierta.
+                if (!created && !Installer.IsInstalled && NewerThanInstalled())
+                {
+                    try { using (var ev = EventWaitHandle.OpenExisting(AppInfo.ExitEventName)) ev.Set(); } catch { }
+                    created = WaitMutex(mutex, 10000);
+                }
                 if (!created)
                 {
                     // Ya está abierto (quizás en la bandeja): se le pide que se muestre.
@@ -51,6 +58,17 @@ namespace Gutiti
                 Application.Run(new MainForm(tray));
                 try { mutex.ReleaseMutex(); } catch { }
             }
+        }
+
+        static bool NewerThanInstalled()
+        {
+            try
+            {
+                if (!Installer.ExistsInstalled) return false;
+                var installed = new Version(System.Diagnostics.FileVersionInfo.GetVersionInfo(Installer.InstalledExe).FileVersion);
+                return new Version(AppInfo.Version) > new Version(installed.Major, installed.Minor, Math.Max(0, installed.Build));
+            }
+            catch { return false; }
         }
 
         static bool WaitMutex(Mutex m, int ms)
